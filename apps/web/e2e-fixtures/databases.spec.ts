@@ -761,6 +761,9 @@ test("calendar: a viewer cannot drag an item to another day", async ({ page }) =
 
 // Review L8 — a page an integration keeps in sync is never rescheduled by a drag; the chip says why.
 test("L8: calendar drag is off for calendar-synced, ClickUp and ingest-sourced rows", async ({ page }) => {
+  // The fixture's rows are due in the days after today and the drags go two weeks down: near a month's end
+  // that is off the grid. So "today" is always the 9th (only the page's date is fixed; its timers run).
+  await page.clock.setFixedTime(new Date("2026-12-09T12:00:00"));
   await page.setViewportSize({ width: 1280, height: 1300 });
   await page.goto("/e2e-fixtures/databases.html?ingest");
   await page.getByRole("tab", { name: "Calendar" }).click();
