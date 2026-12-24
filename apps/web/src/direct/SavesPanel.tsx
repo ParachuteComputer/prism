@@ -16,7 +16,7 @@ function Question({ review, done }: { review: Review; done: () => void }) {
   const send = async () => {
     setBusy(true);
     try { if (await decide(review, choices as Choice[])) done(); else setSaid("You typed more meanwhile. Look once more."); }
-    catch (e) { setSaid(`Not saved. ${e instanceof TypeError ? "No connection." : (e instanceof VaultRequestError && REFUSED[e.status]) || "Something went wrong."} Both versions are still here.`); setRefused(e instanceof VaultRequestError && !!REFUSED[e.status]); }
+    catch (e) { setSaid(`Not saved. ${e instanceof TypeError ? "No connection." : e instanceof VaultRequestError && e.status === 401 ? "Sign in again first." : (e instanceof VaultRequestError && REFUSED[e.status]) || "Something went wrong."} Both versions are still here.`); setRefused(e instanceof VaultRequestError && !!REFUSED[e.status]); }
     finally { setBusy(false); }
   };
   return (
@@ -36,7 +36,7 @@ function Question({ review, done }: { review: Review; done: () => void }) {
         </fieldset>
       ))}
       <button type="button" disabled={busy || clashes.some((_c, i) => !choices[i])} onClick={() => void send()}>Save page</button>
-      {refused && <button type="button" onClick={() => dismiss(review)}>Discard my text</button>}
+      {refused && <button type="button" onClick={() => void dismiss(review).catch(() => undefined)}>Discard my text</button>}
       <span role="status">{said}</span>
     </section>
   );

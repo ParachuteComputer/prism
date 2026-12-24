@@ -35,6 +35,10 @@ interface PendingSaveHandle {
   baseContent: () => string | null;
   /** The same content now has a newer revision (a metadata / path / tag write): build on that one. */
   rebase: (updatedAt: string) => void;
+  /** The revision this editor's last save produced together with somebody else's edit: any older copy lacks its words. */
+  mergedAt: () => string | null;
+  /** Typed, or being sent, and not yet stored or parked. */
+  unsent: () => boolean;
   /** Put a newer version into the open editor where it stands; false = it can't (absent: never). */
   apply?: (content: string) => boolean;
   /** `content` at `updatedAt` is now what this editor shows and is built on. */
@@ -53,6 +57,9 @@ export async function flushAllPendingSaves(): Promise<void> {
   const ends = await Promise.allSettled([...pendingSaves.keys()].map(flushPendingSaves));
   for (const end of ends) if (end.status === "rejected" && !(end.reason instanceof VaultRequestError && end.reason.status === 409)) throw end.reason;
 }
+
+/** Does an open editor hold words that no save has carried yet? (A parked editor too, when typed on.) */
+export const hasUnsentTyping = (noteId: string): boolean => [...(pendingSaves.get(noteId) ?? [])].some((h) => h.unsent());
 
 /** Drop any unsent edits to `noteId` (after flushing — see above). */
 export function discardPendingSaves(noteId: string): void {
@@ -97,6 +104,7 @@ export function remoteAdoption(noteId: string, remote: { content: string; update
   if (same === handles.length) return "own";
   // Strictly newer than EVERY editor's base, or it is not news (H3: never an older copy).
   if (handles.some((h) => { const at = h.base(); return at !== null && !newer(remote.updatedAt, at); })) return "stale";
+  if (handles.some((h) => newer(h.mergedAt(), remote.updatedAt))) return "stale";
   const states = handles.map((h) => h.state());
   for (const s of ["draft", "failed", "parked", "dirty"] as const) if (states.includes(s)) return s;
   return "clean";
@@ -180,6 +188,7 @@ export function useAutoSave(
 
   /** The last text saved still waits on the device: only its own delivery may replace it on screen. */
   const queuedRef = useRef(false);
+  const mergedAtRef = useRef<string | null>(null);
   const doSave = useCallback(async () => {
     const settled = () => { if (client.pageFormat && !queuedRef.current) settledListeners.forEach((fn) => fn()); };
     if (inFlight.current) {
@@ -221,6 +230,7 @@ export function useAutoSave(
         if (result && !result._queued && !result._merged && typeof result.updatedAt === "string" && result.updatedAt) baseRef.current = { id: noteId, base: result.updatedAt, content };
         else baseRef.current = { ...baseRef.current, content };
         queuedRef.current = !!result?._queued;
+        if (result?._merged) mergedAtRef.current = result.updatedAt ?? null;
         lastContentRef.current = content;
         wroteRef.current = true;
         heldRef.current = false;
@@ -312,7 +322,9 @@ export function useAutoSave(
       saved: () => (wroteRef.current ? lastContentRef.current : null),
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
-      rebase: (updatedAt) => { baseRef.current = { ...baseRef.current, base: updatedAt }; },
+      rebase: (updatedAt) => { baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false; },
+      mergedAt: () => mergedAtRef.current,
+      unsent: () => pendingRef.current || inFlight.current !== null,
       ...(applyRef.current ? { apply: (body: string) => applyRef.current!(body) } : {}),
       adopted: (body, updatedAt) => { baseRef.current = { id: noteId, base: updatedAt ?? baseRef.current.base, content: body }; lastContentRef.current = body; queuedRef.current = false; },
     };

@@ -20,7 +20,7 @@ Server** (`apps/server`, Hono + SQLite) is the single trust boundary.
 - **Every `/api` call in `apps/web` goes through `serverFetch`.** New server routes stay
   under `/api/*` or join the service-worker denylist (`npm run check:sw`).
   The one exception is the direct client (`src/direct`): it has no server and calls the
-  vault only through `vault()` in `hub.ts`.
+  vault only through `vault()` in `hub.ts` and the live socket in `live.ts`.
 - **No `window.prompt`/`confirm`/`alert`** in shipped UI (`check:dialogs`); text to the
   clipboard only through `lib/clipboard.ts` (`check:clipboard`).
 - **Any editor schema change bumps `COLLAB_SCHEMA_VERSION`.**
