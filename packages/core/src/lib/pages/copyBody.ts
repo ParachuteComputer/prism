@@ -115,8 +115,9 @@ function fenced(body: string): Array<{ code: boolean; text: string }> {
   const parts: Array<{ code: boolean; text: string }> = [];
   let fence = "";
   for (const line of body.split(/(?<=\n)/)) {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
-    const opens = !fence && !!mark, closes = !!fence && mark[0] === fence[0] && mark.length >= fence.length;
+    const [, mark = "", after = ""] = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(line) ?? [];
+    // ```npm i``` on one line is inline code, and a fence with words after it closes nothing.
+    const opens = !fence && !!mark && !(mark[0] === "`" && after.includes("`")), closes = !!fence && mark[0] === fence[0] && mark.length >= fence.length && !after.trim();
     const code = !!fence || opens, last = parts[parts.length - 1];
     if (last && last.code === code && !opens) last.text += line; else parts.push({ code, text: line });
     if (opens) fence = mark; else if (closes) fence = "";

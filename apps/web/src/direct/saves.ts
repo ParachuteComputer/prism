@@ -95,8 +95,9 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
  * vault then always refuses it, and the person is asked instead of anything being overwritten.
  */
 export function park(audience: string, note: Note | undefined, id: string, mine: string): void {
-  const entry: Waiting = { key: `${id}|${crypto.randomUUID()}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
-  keep(`prism-direct:saves:${audience}`, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => !(w.note.id === id && w.base.rev === entry.base.rev)), entry] }));
+  // One per tab: another tab's words for the same page are other words.
+  const entry: Waiting = { key: `${id}|parked|${tab}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
+  keep(`prism-direct:saves:${audience}`, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
 export function parkedHere(): Array<{ scope: string; count: number }> {

@@ -91,6 +91,35 @@ test("move stopped half-way: the rest is named, and finishing it moves only the 
   expect(await paths("Barn/")).toEqual(["Barn/Bed", "Barn/Bed/Peas"]);
 });
 
+test("move whose answer is lost: the page is looked at again, and its sub-pages follow; still no connection, and the same move finishes it later", async () => {
+  const lose = (more: (r: Route) => boolean) => { let sent = false; return ana.page.route("**/api/records**", async (r) => { if (!sent && r.request().method() === "PATCH") { sent = true; await r.fetch(); return r.abort(); } return sent && more(r) ? r.abort() : r.continue(); }); };
+  const one = await api.make("Unsure/Bed", "Bed.\n"); await api.make("Unsure/Bed/Peas", "Peas.\n");
+  await lose(() => false); expect(await asAna((c, id) => c.movePage(id, { newParentPath: "Sure" }), one.id)).toMatchObject({ ok: true }); await ana.page.unroute("**/api/records**");
+  expect(await paths("Sure/")).toEqual(["Sure/Bed", "Sure/Bed/Peas"]);
+  await lose(() => true); expect(await refused((c, id) => c.movePage(id, { newParentPath: "Later" }), one.id)).toBe("unclear"); await ana.page.unroute("**/api/records**");
+  expect(await paths("Later/")).toEqual(["Later/Bed"]);
+  expect(await asAna((c, id) => c.movePage(id, { newParentPath: "Later" }), one.id)).toMatchObject({ ok: true }); expect(await paths("Later/")).toEqual(["Later/Bed", "Later/Bed/Peas"]);
+});
+
+test("Trash stopped half-way says so, and asking again finishes it", async () => {
+  const top = await api.make("Stop/Barrow", "Bed.\n"); await api.make("Stop/Barrow/Peas", "Peas.\n");
+  const heal = await failOnce((r) => r.request().method() === "PATCH" && r.request().url().includes(top.id));
+  expect(await refused((c, id) => c.trashPage(id), top.id)).toBe("partial"); await heal();
+  await asAna((c, id) => c.trashPage(id), top.id);
+  expect((await api.stored(top.id)).tags).toEqual(["prism-trashed"]);
+});
+
+test("duplicate: a file keeps its ending, a title with a slash stays one name, a type stays a type, and a database's rows are not doubled", async () => {
+  const csv = await api.make("Kinds/budget.csv", "a,b\n1,2\n"), project = await api.make("Kinds/food/PROJECT", "Food.\n", { fields: { title: "Food / Water" } });
+  const typed = await api.make("Kinds/Typed", "One.\n", { types: ["org.example/plan"] });
+  const base = await api.make("Kinds/Books", "", { fields: { prism_type: "database", prism_database: { version: 1, source: { tags: ["book"] }, views: [] } } });
+  await api.make("Kinds/Books/One", "One.\n", { tags: ["book"] }); await api.make("Kinds/Books/About", "About.\n");
+  const copy = (id: string) => asAna((c, a) => c.duplicatePage(a, { requestId: a }), id);
+  expect((await copy(csv.id)).path).toBe("Kinds/budget (copy).csv"); expect((await copy(project.id)).path).toBe("Kinds/food/Food-Water (copy)");
+  expect(await api.stored((await copy(typed.id)).id)).toMatchObject({ types: ["org.example/plan"], tags: [] });
+  expect(await copy(base.id)).toMatchObject({ created: 2, rows: 1 }); expect(await paths("Kinds/Books (copy)/")).toEqual(["Kinds/Books (copy)/About"]);
+});
+
 test("duplicate: the copy holds its own sub-pages, points at them, keeps its names, and has no history of comments", async () => {
   const sub = await api.make("Dup/Plan/Peas", "Back to [[Dup/Plan]].\n", { fields: { prism_order: 5 } });
   const body = `See [[Dup/Plan/Peas\\|peas]] and [[Else/Where]].\n\n<div data-page-id="${sub.id}" data-type="child-page"></div>\n\n\`\`\`html\n<div data-type="child-page" data-page-id="${sub.id}"></div>\n\`\`\`\n\nA <span data-comment-id="c1">noted</span> word.\n`;
@@ -241,6 +270,16 @@ test("another tab signs out: words typed in this one stay under the name of who 
   // What page those words were built on is no longer certain, so the person is asked, never overruled.
   await ana.page.getByTestId("needs-review").click(); await ana.page.getByLabel("Keep mine").check(); await ana.page.getByRole("button", { name: "Save page" }).click();
   await until("sent", async () => (await api.stored(rec.id)).body === "One. Left behind.\n");
+});
+
+test("two tabs left behind by a sign-out each keep their own words for the same page", async () => {
+  const rec = await api.make("Who/Both", "One.\n\nTwo.\n"); await ana.open(rec.id);
+  const second = await ana.context.newPage(); await second.goto(`${site.origin}/#page=${rec.id}`); await second.locator(".prose-editor").waitFor(); await sleep(1500);
+  const third = await ana.context.newPage(); await third.goto(site.origin); await signOut(third); await third.getByRole("button", { name: "Connect to Parachute" }).waitFor();
+  await ana.type("One.", " First tab."); await second.locator(".prose-editor > *", { hasText: "Two." }).first().click(); await second.keyboard.press("End"); await second.keyboard.type(" Second tab.");
+  await until("both kept", () => third.evaluate(() => { const all = Object.entries(localStorage).filter(([k]) => k.startsWith("prism-direct:saves:")).map(([, v]) => v).join(); return all.includes("First tab.") && all.includes("Second tab."); }));
+  await third.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith("prism-direct:saves:")) localStorage.removeItem(k); });
+  await second.close(); await third.close(); await ana.page.reload(); await connect(ana.page, stack, site, ana.who);
 });
 
 test("signing out with words that can't be sent asks first, and leaves no key and no page text of others behind", async () => {

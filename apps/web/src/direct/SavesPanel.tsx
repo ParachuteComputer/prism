@@ -44,7 +44,10 @@ function Question({ review, done }: { review: Review; done: () => void }) {
 
 type Me = { vault: string; hub: string; scope: string };
 /** The last words typed go to the vault, or wait on this device, before the page is left. */
-const leave = (then: () => void | Promise<void>): Promise<void> => flushAllPendingSaves().then(then).catch((e: unknown) => showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : "Your last words could not be saved. Copy them first."));
+const leave = async (then: () => void | Promise<void>): Promise<void> => {
+  try { await flushAllPendingSaves(); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
+  try { await then(); } catch (e) { return showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : `${(e as Error).message} Nothing is lost: your words are on this device.`); }
+};
 
 /** The sidebar's account menu: which vault and hub this is, and the way out. */
 export const connection = (me: Me): AccountClient => ({

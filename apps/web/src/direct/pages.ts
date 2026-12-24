@@ -10,7 +10,7 @@ import {
   type DuplicateRequest, type DuplicateResult, type MoveRequest, type MoveResult, type Note, type NoteTreeEntry, type NoteVersion, type VaultClient,
 } from "@prism/core/shell";
 import {
-  PagesRequestError, TRASH_META, TRASH_TAG, copyBodyOf, freePagePath, isProtectedPath, isTrashed, isUnder, movedPath, normalizePagePath, pageTitle, parentOf, planSubtreeMove, protectionReason, templateKeepsKey,
+  PagesRequestError, TRASH_META, TRASH_TAG, copyBodyOf, fileExtension, freePagePath, isProtectedPath, isTrashed, isUnder, movedPath, normalizePagePath, pageTitle, parentOf, planSubtreeMove, protectionReason, templateKeepsKey, withoutExtension,
   type TrashListing,
 } from "@prism/core/pages";
 import { session, vault } from "./hub";
@@ -49,7 +49,7 @@ const FILE = /\/api\/storage\/(\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-][A-Za-z0-9._-]*)/
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", wav: "audio/wav", webm: "video/webm", mp4: "video/mp4" };
 interface FileRow { path: string; mimeType?: string; fields?: { original_name?: string } }
 
-interface Plan { root: { id: string; path: string }; sources: string[]; records: Array<{ id: string; path: string; body: string; fields: Record<string, unknown>; tags: string[] }>; files: string[] }
+interface Plan { rows: number; root: { id: string; path: string }; sources: string[]; records: Array<{ id: string; path: string; body: string; fields: Record<string, unknown>; tags: string[] }>; files: string[] }
 /** What each "Duplicate" click is making: sending it again can only finish that copy. */
 const plans = new Map<string, Plan>();
 /** Kept on a copy although a template would lose them: they say what the page is, not whose it was. */
@@ -66,10 +66,20 @@ export function pagesOver(client: Host): Pages {
     if (!page.path) throw new PagesRequestError(400, "no_path", "This page has no location.");
     const from = page.path, tree = await client.listTree();
     const below = withSubpages ? tree.filter((t) => isUnder(t.path, from) && !isTrashed(t)) : [];
-    if (below.length + 1 > BATCH) throw new PagesRequestError(413, "too_large", `This page has ${below.length} sub-pages. At most ${BATCH - 1} can be duplicated at once.`);
+    // A database's rows are the pages that carry its tags. A copied row would stand in the first database too, so they stay out.
+    const databases: Array<{ path: string; tags: string[] }> = [], left: string[] = [];
+    const source = (n: Note) => { const tags = (n.metadata?.prism_database as { source?: { tags?: unknown } } | undefined)?.source?.tags; if (n.path && Array.isArray(tags) && tags.length) databases.push({ path: n.path, tags: tags.map(String) }); };
     const sources = [page];
-    for (const t of below) sources.push(await live(t.id));
-    const target = freePagePath(parentOf(from), `${pageTitle(from, page.metadata)} (copy)`, tree.map((t) => t.path)).path;
+    source(page);
+    for (const t of below.sort((a, b) => (a.path! < b.path! ? -1 : 1))) {
+      if (left.some((p) => isUnder(t.path, p)) || databases.some((d) => isUnder(t.path, d.path) && d.tags.every((x) => t.tags?.includes(x)))) { left.push(t.path!); continue; }
+      if (sources.length >= BATCH) throw new PagesRequestError(413, "too_large", `This page has more than ${BATCH - 1} sub-pages, the most that can be duplicated at once.`);
+      const s = await live(t.id);
+      sources.push(s); source(s);
+    }
+    // The name is one path segment, and a file keeps the ending that says what it is.
+    const ending = fileExtension(from.split("/").pop()!);
+    const target = freePagePath(parentOf(from), `${pageTitle(from, page.metadata).replace(/\s*[/\\]+\s*/g, "-")} (copy)`, tree.map((t) => t.path && withoutExtension(t.path))).path + ending;
     const ids = new Map(sources.map((s) => [s.id, ulid()]));
     const paths = new Map(sources.map((s) => [s.path!, target + s.path!.slice(from.length)]));
     const links = { markdown: true, pageId: (x: string) => ids.get(x), path: (x: string) => paths.get(x) };
@@ -79,9 +89,11 @@ export function pagesOver(client: Host): Pages {
       return { id: ids.get(s.id)!, path: paths.get(s.path!)!, body: (s.content ?? "") && copyBodyOf(s, links), fields, tags: (s.tags ?? []).filter((t) => t !== TRASH_TAG) };
     });
     const files = records.filter((r) => (r.body + JSON.stringify(r.fields)).includes("/api/storage/")).map((r) => r.id);
-    return { root: { id: records[0]!.id, path: target }, sources: sources.map((s) => s.id), records, files };
+    return { rows: left.length, root: { id: records[0]!.id, path: target }, sources: sources.map((s) => s.id), records, files };
   }
 
+  /** Moves whose first answer was lost: where the page came from. */
+  const unsure = new Map<string, { from: string; to: string }>();
   const pages: Pages = {
     // ── history ───────────────────────────────────────────────────────────────
     listNoteVersions: async (id, { limit = 50, offset = 0 } = {}) => {
@@ -102,9 +114,12 @@ export function pagesOver(client: Host): Pages {
       const reason = protectionReason(root);
       if (reason) throw new PagesRequestError(403, "protected", reason);
       // Half done before? The page itself is there already: `moveId` is where the rest still sits.
-      const from = request.moveId || root.path;
+      let from = request.moveId || root.path;
       const target = request.moveId ? root.path : normalizePagePath(request.newPath ?? movedPath(root.path, request.newParentPath ?? ""));
       if (!target) throw new PagesRequestError(400, "bad_request", "That name can’t be used for a page.");
+      // …or its answer never came, and nobody could look: the same move asked for again finishes it.
+      const begun = unsure.get(id);
+      if (from === target && begun?.to === target) from = begun.from;
       if (from === target) throw new PagesRequestError(400, "no_change", "The page is already there.");
       if (isUnder(target, from)) throw new PagesRequestError(400, "into_own_subtree", "A page can’t move inside itself.");
       if (isProtectedPath(target)) throw new PagesRequestError(403, "protected", "That location is kept in sync by an integration.");
@@ -116,12 +131,19 @@ export function pagesOver(client: Host): Pages {
       for (const s of steps) {
         try { await vault("PATCH", at(s.id), { path: s.to, ...(s.id === id ? { if_updated_at: request.ifUpdatedAt ?? root.updatedAt } : { force: true }) }); }
         catch (e) {
-          if (!moved.length && !request.moveId) throw refusal(e);
+          const unclear = !(e instanceof VaultRequestError) || e.status >= 500;
+          if (unclear) {
+            // The answer was lost, not necessarily the move: look.
+            if ((await client.getNote(s.id, { fresh: true }).catch(() => null))?.path === s.to) { moved.push({ id: s.id, from: s.from, to: s.to }); continue; }
+            if (s.id === id) unsure.set(id, { from, to: target });
+          }
+          if (!moved.length && from === root.path) throw unclear ? new PagesRequestError(503, "unclear", "The vault did not answer, so this page may or may not have moved. Move it again to finish.") : refusal(e);
           const why = refusal(e);
           return { ok: false, path: target, moved, partial: { failed: { id: s.id, from: s.from, to: s.to, reason: why instanceof PagesRequestError ? why.code : "failed" }, resume: { moveId: from, newPath: target }, remaining: steps.length - moved.length } };
         }
         moved.push({ id: s.id, from: s.from, to: s.to });
       }
+      unsure.delete(id);
       return { ok: true, path: target, moved };
     },
 
@@ -141,7 +163,7 @@ export function pagesOver(client: Host): Pages {
       const pending: string[] = [];
       for (const copy of p.files) { const done = await pages.copyAttachments(copy).catch(() => null); if (!done || done.errors) pending.push(copy); }
       return {
-        ok: true, id: p.root.id, path: p.root.path, title: pageTitle(p.root.path), created: p.records.length, remaining: 0, skipped: 0, rows: 0, droppedTags: 0,
+        ok: true, id: p.root.id, path: p.root.path, title: pageTitle(p.root.path), created: p.records.length, remaining: 0, skipped: 0, rows: p.rows, droppedTags: 0,
         privateKept: p.records.filter((r) => r.fields.prism_visibility === "private").length, sharingKept: 0, uncleaned: 0, liveIncomplete: p.sources.some((s) => typing.has(s)), filesPending: pending, filesFailed: 0,
       };
     },
@@ -161,7 +183,9 @@ export function pagesOver(client: Host): Pages {
       const reason = all.map((n) => protectionReason(n)).find(Boolean);
       if (reason) throw new PagesRequestError(403, "protected", reason);
       const when = new Date().toISOString();
-      for (const n of all) await words(vault("PATCH", at(n.id), { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }));
+      let gone = 0;
+      for (const n of all) try { await vault("PATCH", at(n.id), { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
+        catch (e) { throw gone ? new PagesRequestError(503, "partial", `${gone} of ${all.length} pages went to the Trash before the vault stopped answering. Move this page to Trash again to finish.`) : refusal(e); }
       return { rootId: id, trashed: all.map((n) => n.id) };
     },
     listTrash: async (query = ""): Promise<TrashListing> => {

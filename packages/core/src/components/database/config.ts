@@ -18,6 +18,7 @@
  * data in the notes themselves. Unknown/newer configs fail closed (shown, never
  * overwritten), exactly like `readBoardConfig`.
  */
+import { withoutExtension } from "../../lib/pages/model";
 import { isAggregateFn, isFieldKey, MAX_AGGREGATES, QUERY_OPS, type AggregateFn, type QueryFilter, type QuerySort } from "../../lib/database/query";
 import { safeTitleLeaf } from "../../lib/database/schema";
 
@@ -314,7 +315,7 @@ export function moveView(config: DatabaseConfig, viewId: string, to: number): Da
 /** A path for a new row: inside the database page's own folder. */
 export function rowPath(dbPath: string | null, title: string): string {
   const safe = safeTitleLeaf(title);
-  const base = (dbPath ?? "").replace(/\.[^./]+$/, "");
+  const base = withoutExtension(dbPath ?? ""); // "Plan v1.5" is a whole name: only a file's own ending goes
   return base ? `${base}/${safe}` : safe;
 }
 
