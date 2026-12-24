@@ -137,10 +137,12 @@ const answered = (at: string, key: string) => keep(at, (k) => ({ ...k, reviews: 
 const ifClash = (e: unknown) => { if (!(e instanceof VaultRequestError && e.status === 409)) throw e; };
 async function close(at: string, review: Review): Promise<void> {
   const id = review.note.id, parked = editorSaveState(id) === "parked";
-  keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => !(r.key === review.key && r.mine === review.mine)) }));
-  // Autosave may have put a longer text under the same question meanwhile: judge that one against the page as it is now.
+  // Only this very text: autosave may put a longer one under the same question at any moment.
+  const over = (q: Review) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => !(r.key === q.key && r.mine === q.mine)) }));
+  over(review);
+  // A longer one is there already? Judge it against the page as it is now, under a key of its own.
   const longer = kept(at).reviews.find((r) => r.key === review.key);
-  if (longer) await deliver(at, { key: longer.key, note: longer.note, mine: longer.mine, base: { rev: longer.from, body: longer.base } }).catch(() => undefined); // still a question then
+  if (longer) await deliver(at, { key: `${id}|${crypto.randomUUID()}`, note: longer.note, mine: longer.mine, base: { rev: longer.from, body: longer.base } }).catch(ifClash).then(() => over(longer), () => undefined); // not sent: it stays a question
   if (parked) {
     // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
     while (hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
