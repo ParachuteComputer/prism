@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { useQuery } from "@tanstack/react-query";
 import { User } from "lucide-react";
 import { splitCommentMentions, commentMentionToken, isAccountMentionId } from "./MentionParse";
+import { hasPrismServer } from "../host/prismServer";
 import { notificationsApi } from "../notifications/client";
 import { useOptionalVaultClient } from "../../data/VaultClientContext";
 import { useUIStore } from "../../app/stores/ui";
@@ -75,7 +76,7 @@ export function useCommentMentionPicker(ref: RefObject<Field | null>, value: str
   const members = useQuery({
     queryKey: ["vault", "people", "mention-members", active?.query ?? ""],
     queryFn: () => notificationsApi.mentionMembers(active?.query ?? ""),
-    enabled: !!active && dismissed !== active.start,
+    enabled: !!active && dismissed !== active.start && hasPrismServer(),
     staleTime: 30_000,
     retry: false,
   });

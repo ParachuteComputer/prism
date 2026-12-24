@@ -190,8 +190,6 @@ const COMMENTS = "Dig the bed.\n\nA <span data-comment-id=\"c1\">noted</span> wo
 for (const [what, body, why] of [
   ["comments", COMMENTS, "comments anchored in the text"],
   ["open suggestions", "<p>Dig <span data-suggestion=\"insert\" data-suggestion-id=\"s1\" data-user=\"Ben\">the long</span> bed.</p>", "suggested edits"],
-  ["formatting Markdown can't hold", "Press <kbd>Ctrl</kbd>.\n", "keyboard keys"],
-  ["a formula", "$$\n\\alpha \\\\\n\\beta\n$$\n", "a mathematical formula"],
 ] as const) {
   test(`a page with ${what} opens read-only, says why, and is never written`, async () => {
     const rec = await api.make(`Guard/${what}`, body); await ana.open(rec.id);
@@ -235,7 +233,7 @@ test("a type with a dotted root name is a name like any other: listed, filtered,
 
 test("a wiki link in a table and in a callout: shown by its label, opened, kept by an edit beside it", async () => {
   await api.make("Wiki/Bed two", "The second bed.\n");
-  const body = "Start.\n\n| Bed | Crop |\n| --- | --- |\n| [[Wiki/Bed two\\|bed two]] | Peas |\n\n<div data-emoji=\"💡\" data-type=\"callout\"><p>See [[Wiki/Bed two|the other]].</p></div>\n";
+  const body = "Start.\n\n| Bed | Crop |\n| --- | --- |\n| [[Wiki/Bed two\\|bed two]] | Peas |\n\n> [!TIP]\n> See [[Wiki/Bed two|the other]].\n";
   const rec = await api.make("Wiki/Links", body); await ana.open(rec.id);
   const links = ana.editor.locator("[data-wikilink], .wikilink"); await expect(links).toHaveCount(2);
   await ana.editor.locator("td", { hasText: "Peas" }).click(); await ana.page.keyboard.press("End"); await ana.page.keyboard.type(" early");

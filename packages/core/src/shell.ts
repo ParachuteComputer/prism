@@ -76,6 +76,7 @@ export type {
   NoteVersionPage,
   UploadedAttachment,
 } from "./data/VaultClient";
+export { COMMENT_TAG, type PageComment, type PageComments } from "./lib/comments/pageComments";
 export { VaultRequestError, isAccessUnavailable, HistoryUnavailableError, HistoryConflictError, toNoteVersion } from "./data/VaultClient";
 // Typed properties + database views (seam types, conflict error, pure engine).
 export { PropertyConflictError, type PropertyWriteResult } from "./data/VaultClient";

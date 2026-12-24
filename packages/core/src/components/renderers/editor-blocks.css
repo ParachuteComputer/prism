@@ -81,6 +81,11 @@
 .prose-editor div[data-type="callout"] > :first-child { margin-top: 0; }
 .prose-editor div[data-type="callout"] > :last-child { margin-bottom: 0; }
 
+/* ── Kept as written (lib/markdown/markdownSchema.ts): the source of what the editor has no block for ── */
+.prose-editor div[data-type="kept"] { margin: 0.75em 0; padding: 8px 12px; border: 1px dashed var(--control-border); border-radius: var(--radius-sm); }
+.prose-editor div[data-type="kept"] > pre { margin: 0; padding: 0; border: 0; background: none; color: var(--text-secondary); font: 0.85em/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 15em; overflow-y: auto; }
+.prose-editor span[data-type="kept"] { padding: 0 3px; border: 1px dashed var(--control-border); border-radius: var(--radius-xs); color: var(--text-secondary); white-space: pre-wrap; }
+
 /* ── Toggle ── */
 .prose-editor .prism-toggle { position: relative; margin: 0.4em 0; padding-left: 26px; }
 .prose-editor .prism-toggle-arrow {

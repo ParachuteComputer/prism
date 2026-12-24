@@ -25,6 +25,9 @@ export interface Thread {
   comments: CommentItem[];
   /** A page-level discussion (NP-CO-02): about the page as a whole, with no anchor in the text. */
   page?: boolean;
+  /** A suggested edit kept beside the page (lib/comments): what the quoted words should become, and what became of it. */
+  replacement?: string;
+  outcome?: "accepted" | "declined";
 }
 
 const root = (ydoc: Y.Doc) => ydoc.getMap<Y.Map<unknown>>("comments");
@@ -49,9 +52,10 @@ function snapshot(ydoc: Y.Doc): Thread[] {
 }
 
 /** Live thread list for the sidebar. */
-export function useThreads(ydoc: Y.Doc): Thread[] {
-  const [threads, setThreads] = useState<Thread[]>(() => snapshot(ydoc));
+export function useThreads(ydoc: Y.Doc | undefined): Thread[] {
+  const [threads, setThreads] = useState<Thread[]>(() => (ydoc ? snapshot(ydoc) : []));
   useEffect(() => {
+    if (!ydoc) return;
     const m = root(ydoc);
     const update = () => setThreads(snapshot(ydoc));
     m.observeDeep(update);

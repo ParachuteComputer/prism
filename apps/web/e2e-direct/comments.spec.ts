@@ -1,0 +1,118 @@
+/**
+ * Comments and suggested edits kept as records beside a Markdown page (src/direct/comments.ts,
+ * packages/core RecordComments.tsx), by two people and an outside program on a real vault.
+ */
+import { expect, test, type Page } from "@playwright/test";
+import { person, until, type Someone } from "./people";
+import { serveSite, type Site } from "./site";
+import { recordsApi, startParachute, type Api, type Rec, type Stack } from "./stack";
+
+let stack: Stack, site: Site, ana: Someone, ben: Someone, api: Api;
+test.describe.configure({ mode: "serial" });
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(240_000);
+  stack = await startParachute(); site = await serveSite(); api = recordsApi(stack);
+  ana = await person(browser, stack, site, stack.people[0]); ben = await person(browser, stack, site, stack.people[1]);
+});
+test.afterAll(async () => { await site?.stop(); await stack?.stop(); });
+
+const BODY = "# Beds\n\nPlant peas by the wall.\n\nPlant beans by the wall.\n";
+const about = async (page: string) => (await api.call<Rec[]>("GET", "/records?tag=prism-comment&include_body=true&limit=100")).body.filter((r) => r.fields.page === page);
+/** Select words of a paragraph the way a person does. */
+async function pick(p: Someone, paragraph: string, words: string): Promise<void> {
+  await p.editor.locator(":scope > *", { hasText: paragraph }).first().evaluate((el, words) => {
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = text.nextNode(); n; n = text.nextNode()) {
+      const at = n.textContent!.indexOf(words); if (at < 0) continue;
+      (el.closest(".prose-editor") as HTMLElement).focus();
+      getSelection()!.setBaseAndExtent(n, at, n, at + words.length); return;
+    }
+    throw new Error("no such words");
+  }, words);
+}
+const bubble = (page: Page, name: string) => page.locator(".document-selection-actions").getByRole("button", { name, exact: true }).click();
+const marked = (p: Someone) => p.editor.locator("[data-thread]");
+
+test("a comment: a record beside the page, seen by the other at once, answered and resolved; the page's text is not touched", async () => {
+  const rec = await api.make("Talk/Beds", BODY); await ana.open(rec.id); await ben.open(rec.id);
+  await pick(ana, "Plant beans", "by the wall"); await bubble(ana.page, "Comment on selection");
+  await ana.page.getByRole("textbox", { name: "Comment", exact: true }).fill("Too dry there?"); await ana.page.getByRole("dialog").getByRole("button", { name: "Comment", exact: true }).click();
+  await until("stored", async () => (await about(rec.id)).length === 1);
+  const [c] = await about(rec.id);
+  expect(c).toMatchObject({ body: "Too dry there?", tags: ["prism-comment"], fields: { status: "open", anchor: { type: "TextQuoteSelector", exact: "by the wall", prefix: "Plant peas by the wall.\nPlant beans ".slice(-32), suffix: "." } } });
+  expect((await api.call("GET", `/records/${c!.id}?include_links=true`)).body).toMatchObject({ links: expect.anything() });
+  // The second "by the wall", not the first; on Ben's screen without a reload.
+  await expect(marked(ben)).toHaveText("by the wall", { timeout: 20_000 });
+  await expect(ben.editor.locator(":scope > *", { hasText: "beans" }).locator("[data-thread]")).toHaveCount(1);
+  await marked(ben).click();
+  const card = ben.page.locator("aside[aria-label=Comments]"); await expect(card).toContainText("Too dry there?");
+  await card.getByRole("textbox", { name: "Reply" }).fill("I will water."); await ben.page.keyboard.press("Enter");
+  await expect(ana.page.locator("aside[aria-label=Comments]")).toContainText("I will water.", { timeout: 20_000 });
+  await ana.page.getByRole("button", { name: "Resolve thread" }).click();
+  await until("resolved", async () => (await about(rec.id)).some((r) => r.id === c!.id && r.fields.status === "resolved"));
+  await expect(marked(ana)).toHaveCount(0);
+  expect(await api.stored(rec.id)).toMatchObject({ body: BODY, updatedAt: rec.updatedAt });
+});
+
+test("the mark finds its words again after the page was edited around them, here and by another program", async () => {
+  const rec = await api.make("Talk/Moved", BODY); await ana.open(rec.id);
+  await api.call("POST", "/records", { body: "From a script.", tags: ["prism-comment"], fields: { page: rec.id, anchor: { type: "TextQuoteSelector", exact: "beans", prefix: "Plant " } } });
+  await expect(marked(ana)).toHaveText("beans", { timeout: 20_000 });
+  await ana.type("Plant peas", " First."); await expect(marked(ana)).toHaveText("beans");
+  await until("saved", async () => (await api.stored(rec.id)).body.includes("First."));
+  await api.write(await api.stored(rec.id), "New top.\n\nThen plant beans, *many*.\n"); await ana.open(rec.id);
+  await expect(marked(ana)).toHaveText("beans");
+  await marked(ana).click(); await expect(ana.page.locator("aside[aria-label=Comments]")).toContainText("garden-agent");
+});
+
+test("a suggested edit: the page stays as it is until somebody accepts; words that changed since are never overwritten", async () => {
+  const rec = await api.make("Talk/Suggest", BODY); await ben.open(rec.id);
+  for (const [paragraph, words, instead] of [["Plant peas", "peas", "sweet peas"], ["Plant beans", "beans", "kale"]] as const) {
+    await pick(ben, paragraph, words); await bubble(ben.page, "Suggest an edit to the selection");
+    const box = ben.page.getByRole("textbox", { name: "New words" }); await expect(box).toHaveValue(words); await box.fill(instead);
+    await ben.page.getByRole("dialog").getByRole("button", { name: "Suggest edit" }).click(); await expect(box).toHaveCount(0);
+  }
+  await until("both stored", async () => (await about(rec.id)).map((r) => r.fields.replacement).sort().join() === "kale,sweet peas");
+  expect((await api.stored(rec.id)).body).toBe(BODY);
+  await ana.open(rec.id); await expect(marked(ana)).toHaveCount(2);
+  await ana.page.getByRole("button", { name: "Comments (2 open)" }).click();
+  const card = (words: string) => ana.page.locator("aside[aria-label=Comments] [data-comment-id]", { hasText: words });
+  await card("sweet peas").getByRole("button", { name: "Accept" }).click();
+  await until("in the page", async () => (await api.stored(rec.id)).body === BODY.replace("peas", "sweet peas"));
+  await until("marked accepted", async () => (await about(rec.id)).some((r) => r.fields.replacement === "sweet peas" && r.fields.status === "accepted"));
+  // Its words change under the other one.
+  await ana.editor.locator(":scope > *", { hasText: "Plant beans" }).first().dblclick({ position: { x: 60, y: 8 } }); await ana.page.keyboard.type("leeks");
+  await card("kale").getByRole("button", { name: "Accept" }).click();
+  await expect(card("kale").getByRole("alert")).toContainText("have changed since");
+  await card("kale").getByRole("button", { name: "Decline" }).click();
+  await until("declined", async () => (await about(rec.id)).some((r) => r.fields.replacement === "kale" && r.fields.status === "declined"));
+  expect((await api.stored(rec.id)).body).not.toContain("kale");
+});
+
+test("comments are no pages: not in the tree, lists, search or tags; and a page deleted for good takes them along", async () => {
+  const rec = await api.make("Talk/Gone", "Dig here.\n");
+  await api.call("POST", "/records", { body: "Zebrawood note.", tags: ["prism-comment"], fields: { page: rec.id } });
+  const seen = await ana.page.evaluate(async () => {
+    const c = (window as never as { prismClient: import("@prism/core/shell").VaultClient }).prismClient;
+    return JSON.stringify([await c.listTree!(), await c.listNotes({ limit: 500 }), await c.search("Zebrawood"), await c.getTags()]);
+  });
+  expect(seen).not.toContain("Zebrawood"); expect(seen).not.toContain("prism-comment"); expect(seen).toContain("Talk/Gone");
+  await ana.page.evaluate(async (id) => { const c = (window as never as { prismClient: import("@prism/core/shell").VaultClient }).prismClient; await c.trashPage!(id); await c.deleteFromTrash!(id); }, rec.id);
+  expect(await about(rec.id)).toEqual([]);
+});
+
+test("on a phone: the comments are a drawer, and a comment without a connection keeps its words", async ({ browser }) => {
+  const rec = await api.make("Talk/Phone", BODY), phone = await person(browser, stack, site, stack.people[0], { width: 390, height: 844 });
+  await phone.open(rec.id); await phone.page.getByRole("button", { name: "Comments", exact: true }).click();
+  const drawer = phone.page.getByRole("dialog", { name: "Comments" }); await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "Add comment" }).click(); await drawer.getByRole("textbox").first().fill("About all of it.");
+  await phone.offline(true); await drawer.getByRole("button", { name: /^(Comment|Post)$/ }).click(); await expect(drawer.getByRole("alert")).toContainText("No connection");
+  await phone.offline(false); await drawer.getByRole("button", { name: /^(Comment|Post)$/ }).click();
+  await until("stored", async () => (await about(rec.id))[0]?.body === "About all of it.");
+  await phone.page.keyboard.press("Escape"); await expect(drawer).toHaveCount(0);
+  expect(phone.errors).toEqual([]); await phone.context.close();
+});
+
+test("nothing in all this asked a Prism Server, and no page threw", async () => {
+  for (const p of [ana, ben]) { expect(await p.page.evaluate(() => (window as never as { prismServerAsked: string[] }).prismServerAsked.filter((r) => !r.endsWith("/api/notifications/unread")))).toEqual([]); expect(p.errors).toEqual([]); }
+});

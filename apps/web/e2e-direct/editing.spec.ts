@@ -88,8 +88,7 @@ test("4. different paragraphs edited offline: one page, both edits, no question"
 
 test("5. the saved page reads as Markdown straight from Parachute", async () => {
   const body = (await stored(plan.id)).body;
-  const tags = body.split("\n").filter((l) => /<[a-z]/i.test(l));
-  assert.deepEqual(tags, ["<div data-emoji=\"💡\" data-type=\"callout\"><p>Water <strong>early</strong>.</p></div>"], "one explicit block, no other tags");
+  assert.match(body, /^> \[!TIP\]\n> Water \*\*early\*\*\.$/m); assert.doesNotMatch(body, /<[a-z]/i, "no tags at all");
   const view = await fetch(`${stack.vaultOrigin}/vault/${stack.vault}/view/${plan.id}`, { headers: { authorization: `Bearer ${stack.agent}` } });
   const html = await view.text();
   assert.equal(view.status, 200); assert.match(html, /<h1[^>]*>Spring garden/);
@@ -132,15 +131,20 @@ test("8. an offline edit survives closing the page", async () => {
   await until("sent after reopening", async () => (await stored(rec.id)).body === "# Reload\n\nOne. Two.\n");
 });
 
-test("9. a page Markdown can't hold opens read-only and is never written", async () => {
-    for (const [name, body] of Object.entries({ "comment anchor": "<p>A <span data-comment-id=\"c1\">noted</span> word.</p>", "hidden comment": "Above\n\n<!-- keep me -->\n\nBelow\n" })) {
-    const rec = await make(`Garden/Guard ${name}`, body);
-    await ben.open(rec.id);
-    await expect(ben.page.getByTestId("read-only-reason")).toContainText(name === "comment anchor" ? "comments anchored in the text" : "a hidden HTML comment");
-    assert.equal(await ben.editor.getAttribute("contenteditable"), "false");
-    await ben.editor.click(); await ben.page.keyboard.type("xyz"); await sleep(2600);
-    const now = await stored(rec.id); assert.equal(now.body, body); assert.equal(now.updatedAt, rec.updatedAt);
-  }
+test("9. comment marks in the text open read-only and are never written; other things the editor can't show are locked boxes, and the rest is edited", async () => {
+  const noted = "<p>A <span data-comment-id=\"c1\">noted</span> word.</p>", rec = await make("Garden/Guard", noted);
+  await ben.open(rec.id);
+  await expect(ben.page.getByTestId("read-only-reason")).toContainText("comments anchored in the text");
+  assert.equal(await ben.editor.getAttribute("contenteditable"), "false");
+  await ben.editor.click(); await ben.page.keyboard.type("xyz"); await sleep(2600);
+  const now = await stored(rec.id); assert.equal(now.body, noted); assert.equal(now.updatedAt, rec.updatedAt);
+
+  const body = "---\ntitle: Beds\n---\n\nAbove <kbd>Ctrl</kbd> it.\n\n<!-- keep\n\nme -->\n\n$$\n\\alpha\n$$\n\n**`bold code`** below\n", kept = await make("Garden/Kept", body);
+  await ben.open(kept.id);
+  await expect(ben.page.getByTestId("read-only-reason")).toHaveCount(0);
+  await expect(ben.editor.locator('[data-type="kept"]')).toHaveCount(4);
+  await ben.type("below", " here");
+  await until("stored", async () => (await stored(kept.id)).body === body.replace("below", "below here"));
 });
 
 test("10. every required VaultClient call, on the real vault, as Ben", async () => {

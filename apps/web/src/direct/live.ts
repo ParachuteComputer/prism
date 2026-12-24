@@ -1,5 +1,5 @@
 /** The vault's own live socket as Prism's invalidation channel: "this page changed" → the open views read it again. */
-import type { InvalidationSource } from "@prism/core/shell";
+import { COMMENT_TAG, type InvalidationSource } from "@prism/core/shell";
 import { key, session, vaultUrl } from "./hub";
 
 type Handlers = Parameters<InvalidationSource["open"]>[0];
@@ -24,7 +24,7 @@ export const liveSource = (onOpen: () => void): InvalidationSource => ({
         else if (m.type === "upsert" && m.note) {
           const { id, path, tags, metadata } = m.note;
           const row = JSON.stringify([path, tags, metadata?.icon, metadata?.title, metadata?.type, metadata?.prism_order]);
-          h.onEvent({ type: "note", id, op: "upsert", tree: rows.get(id) !== row, tags: tags ?? [], paths: path ? [path] : [] });
+          h.onEvent({ type: "note", id, op: "upsert", tree: rows.get(id) !== row && !tags?.includes(COMMENT_TAG), tags: tags ?? [], paths: path ? [path] : [] });
           rows.set(id, row);
         }
       };

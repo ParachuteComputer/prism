@@ -2,7 +2,7 @@ import { PageSkeleton } from "../ui/Skeleton";
 import { ProjectSections } from "../ProjectSections";
 import { leafTitle } from "../../lib/pages/containerTitle";
 import { useAgentDocumentSnapshot } from "../../lib/agent/documentSnapshots";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { SelectionActions } from "./SelectionActions";
 import { useAgentClient } from "../../data/AgentClientContext";
@@ -65,6 +65,8 @@ import { DocumentOutline } from "./DocumentOutline";
 import { EditorToolbarCommands } from "./EditorToolbar";
 import { FormattingBar } from "./FormattingBar";
 import { KeyboardToolbar, useCoarsePointer } from "./KeyboardToolbar";
+import { useIsMobile } from "../../app/hooks/useIsMobile";
+import { RecordCommentMarks, useRecordComments } from "./RecordComments";
 import { BacklinksPill } from "../layout/BacklinksPill";
 import { EmptyPageStarters } from "./EmptyPageStarters";
 import { PageHeader, PageProperties, type ContentFont } from "./DocumentChrome";
@@ -72,6 +74,7 @@ import { PropertyBar } from "../database/PropertyBar";
 import { reviewMode } from "../../lib/governance/review";
 import { ReviewBanner } from "./ReviewBanner";
 import "./editor-blocks.css";
+import { markdownExtensions, withBoldCode } from "../../lib/markdown/markdownSchema";
 import { readPage, unsafePage, writePage } from "../../lib/markdown/pageMarkdown";
 import { putPage } from "../../lib/tiptap/putPage";
 import { useRemoteUpdateHost, REMOTE_UPDATED, REMOTE_DRAFT_KEPT } from "../layout/RemoteUpdate";
@@ -97,7 +100,9 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
   //                 banner offers "Submit for review".
   //   "read-only" → editor read-only with a one-line notice.
   const mode = reviewMode(note);
-  const coarse = useCoarsePointer();
+  const coarse = useCoarsePointer(), phone = useIsMobile();
+  // Comments kept beside the page, where there is no live document to hold them.
+  const commentStore = readOnly ? undefined : vaultClient.pageComments, commentClicked = useRef<(id: string) => void>(() => undefined);
   // `readOnly` (published wiki / anonymous surfaces) wins outright: those
   // responses carry no `_caps` today, and if they ever did, a public reader must
   // not be offered a submit button.
@@ -206,7 +211,10 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
   } : {}), [canSubPage]);
 
   const extensions = useMemo(() => [
-    StarterKit.configure({ codeBlock: false, link: false }),
+    ...[StarterKit.configure({ codeBlock: false, link: false })].map((kit) => (markdown ? withBoldCode(kit) : kit)),
+    // A page stored as Markdown: how things were written, and locked boxes for what the editor has no block for.
+    ...(markdown ? markdownExtensions() : []),
+    ...(commentStore ? [RecordCommentMarks.configure({ onActivate: (id) => commentClicked.current(id) })] : []),
     PrismPlaceholder.configure(editorPlaceholder("Start writing, or press / for commands...")),
     // Images, tables, callouts, toggles, columns, colours: the SAME list the
     // live editor and the server use, so a note round-trips through either.
@@ -231,7 +239,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
     // Inline/linked databases: only where the page itself may be written.
     DatabaseInsert.configure({ onRequest: readOnly || governed ? undefined : setDbInsert }),
     childPages,
-  ], [handleWikilinkNavigate, upload, uploadFile, unfurl, readOnly, governed, childPages]);
+  ], [handleWikilinkNavigate, upload, uploadFile, unfurl, readOnly, governed, childPages, markdown, commentStore]);
   const [initialHtml, setInitialHtml] = useState<string | null>(null);
   const contentRef = useRef<string>(note.content);
   /** Markdown host: the stored text this editor is built on. contentRef differs from it once it holds the editor's HTML. */
@@ -361,6 +369,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
   }, [initialHtml]); // Re-create editor when initialHtml changes
 
   editorRef.current = editor;
+  const comments = useRecordComments({ store: commentStore, noteId: note.id, editor, editable: !notEditable, phone, touch: coarse, clicked: commentClicked });
   useEffect(() => setMentionNoteId(editor, note.id), [editor, note.id]);
 
   // Keep the editor's editable state in sync if readOnly flips after creation.
@@ -497,15 +506,15 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
           callout sits there, so they are the start of the keyboard toolbar row instead — the ONE
           formatting surface there (for a reader: only while text is selected). */}
       {editor && !coarse && <BubbleMenu editor={editor} pluginKey="documentSelectionActions" shouldShow={({ state }) => !state.selection.empty && !blockSelectionActive(state)}>
-        <div className="document-selection-actions"><SelectionActions editor={editor} allowFormatting={!notEditable} /></div>
+        <div className="document-selection-actions"><SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} /></div>
       </BubbleMenu>}
       {/* The page's chrome row (no formatting commands on read-only surfaces). It carries the
           backlinks count at every width, without another strip under the title. */}
       {editor && <FormattingBar formatting={!notEditable} navigation={<DocumentOutline editor={editor} />}
-        trailing={!readOnly ? <BacklinksPill inline noteId={note.id} title={leafTitle(note.path, note.metadata) ?? ""} /> : undefined}>
+        trailing={!readOnly ? <>{comments?.button}<BacklinksPill inline noteId={note.id} title={leafTitle(note.path, note.metadata) ?? ""} /></> : undefined}>
         {!notEditable && <EditorToolbarCommands editor={editor} />}
       </FormattingBar>}
-      {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} />} />}
+      {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} />} />}
 
       {unsafe && <p role="status" data-testid="read-only-reason" className="mx-6 mt-2 px-3 py-2 text-sm" style={{ border: "1px solid var(--border-strong, currentColor)", borderRadius: "var(--radius-md)" }}>
         <b>Read-only.</b> This page has {unsafe}. Pages are saved here as Markdown, which can’t hold that, so editing is off and nothing is lost.
@@ -524,6 +533,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
       )}
 
       {/* Editor */}
+      <Beside aside={comments?.aside} composer={comments?.composer} on={!!commentStore}>
       <div className="document-writing-scroll flex-1 overflow-auto relative">
         <PageCover
           cover={cover}
@@ -575,6 +585,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
           <EditorFindBar editor={editor} replaceOpen={findReplace} onClose={() => { setFindOpen(false); setFindReplace(false); editor.commands.focus(); }} />
         )}
       </div>
+      </Beside>
 
       {/* Footer: save status (the font switch now lives in the shell bottom bar /
           More sheet, registered via the store). */}
@@ -615,6 +626,9 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
     </div>
   );
 }
+
+/** The page, with its comments beside it where they are kept as records. */
+const Beside = ({ on, aside, composer, children }: { on: boolean; aside: ReactNode; composer: ReactNode; children: ReactNode }) => (on ? <div className="record-comments-row">{children}{aside}{composer}</div> : children);
 
 /**
  * Ghost text overlay: shows agent-generated content in a preview panel

@@ -333,6 +333,8 @@ export interface VaultClient {
    *  them the sidebar has no "Shared with me", history has no Updates feed. */
   listSharedWithMe?(): Promise<import("../lib/sharing/types").SharedWithMeListing>;
   listComments?(opts?: { noteId?: string; unresolved?: boolean; mine?: boolean; limit?: number }): Promise<import("../lib/sharing/types").IndexedThread[]>;
+  /** Comments and suggestions as records beside the page: a host without the live document that otherwise holds them. */
+  pageComments?: import("../lib/comments/pageComments").PageComments;
   getPageActivity?(noteId: string): Promise<import("../lib/sharing/types").PageActivity>;
   getAccessPreview?(noteId: string, parentPath: string): Promise<import("../lib/sharing/types").AccessPreview>;
 }

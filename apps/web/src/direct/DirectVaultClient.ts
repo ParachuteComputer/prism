@@ -1,5 +1,6 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
-import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
+import { COMMENT_TAG, LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
+import { comments, forget } from "./comments";
 import { scope, vault } from "./hub";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
@@ -12,11 +13,12 @@ const query = (q: Record<string, string | number | boolean | undefined>) => `?${
 const seen = new Map<string, Note>();
 const remember = (note: Note) => { seen.set(note.id, note); return note; };
 
+/** Comments are records too (comments.ts), but no pages: no list, search or tree shows them. */
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
   while (rows.length < limit) {
     const size = Math.min(PAGE, limit - rows.length);
-    const page = await vault<Rec[]>("GET", `/records${query({ ...filters, sort: "desc", limit: size, offset: offset + rows.length })}`);
+    const page = await vault<Rec[]>("GET", `/records${query({ ...filters, exclude_tag: COMMENT_TAG, sort: "desc", limit: size, offset: offset + rows.length })}`);
     rows.push(...page);
     if (page.length < size) break;
   }
@@ -40,7 +42,7 @@ async function linksOf(id: string, direction: "out" | "in"): Promise<VaultLink[]
   return out;
 }
 async function graph(): Promise<VaultGraph> {
-  const g = await vault<VaultGraph>("GET", `/records${query({ format: "graph", include_links: true, limit: PAGE })}`);
+  const g = await vault<VaultGraph>("GET", `/records${query({ exclude_tag: COMMENT_TAG, format: "graph", include_links: true, limit: PAGE })}`);
   return { nodes: g.nodes, edges: g.edges };
 }
 const patch = (id: string, body: Record<string, unknown>) => vault<Rec>("PATCH", at(id), body);
@@ -53,7 +55,7 @@ const records: VaultClient = {
   listTree: async () => {
     const rows: NoteTreeEntry[] = [];
     for (let cursor = ""; ;) {
-      const page = await vault<{ records: Rec[]; next_cursor: string }>("GET", `/records${query({ cursor, limit: PAGE, include_body: false })}`);
+      const page = await vault<{ records: Rec[]; next_cursor: string }>("GET", `/records${query({ cursor, limit: PAGE, include_body: false, exclude_tag: COMMENT_TAG })}`);
       rows.push(...page.records.map((r) => { const { id, path, tags, metadata, updatedAt } = toNote(r); return { id, path, tags, metadata, updatedAt }; }));
       if (page.records.length < PAGE) return rows;
       cursor = page.next_cursor;
@@ -83,10 +85,11 @@ const records: VaultClient = {
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
   hasPendingWritesFor: async (id) => [...kept().waiting, ...kept().reviews].some((w) => w.note.id === id),
-  deleteNote: async (id) => { await vault("DELETE", at(id)); },
+  deleteNote: async (id) => { await vault("DELETE", at(id)); await forget(id).catch(() => undefined); },
+  pageComments: comments,
   search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
-  getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().map((t) => ({ tag: t.name, count: t.count })),
+  getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().filter((t) => t.name !== COMMENT_TAG).map((t) => ({ tag: t.name, count: t.count })),
   addTags: async (id, tags) => { await patch(id, { tags: { add: tags }, force: true }); },
   removeTags: async (id, tags) => { await directVaultClient.changeTags!(id, { add: [], remove: tags }); },
   changeTags: async (id, { add, remove }) => {

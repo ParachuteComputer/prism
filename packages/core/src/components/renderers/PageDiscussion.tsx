@@ -26,7 +26,7 @@ export function PageDiscussion({
 }: {
   /** Only "Add comment" and its field — where the threads are already listed (the phone's Comments drawer). */
   composeOnly?: boolean;
-  ydoc: Y.Doc;
+  ydoc?: Y.Doc;
   user: { name: string; color: string };
   canComment: boolean;
   editor?: Editor | null;
@@ -50,7 +50,7 @@ export function PageDiscussion({
     if (!value || busy) return;
     setFailure("");
     if (!actions) {
-      createPageThread(ydoc, `c-${crypto.randomUUID()}`, { author: user.name, color: user.color, text: value, createdAt: Date.now() });
+      createPageThread(ydoc!, `c-${crypto.randomUUID()}`, { author: user.name, color: user.color, text: value, createdAt: Date.now() });
       setText("");
       setComposing(false);
       return;

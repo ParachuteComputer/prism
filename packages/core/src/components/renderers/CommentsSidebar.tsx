@@ -5,6 +5,7 @@ import { MessageSquare, MessageSquarePlus, Check, Trash2, Pencil } from "lucide-
 import { useThreads, addReply, setResolved, deleteThread, type Thread, type CommentItem } from "../../editor/comments";
 import { MentionText, useCommentMentionPicker } from "../../lib/tiptap/MentionText";
 import { PageNotificationLevelButton } from "../inbox/PageNotificationLevel";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import "../inbox/inbox.css";
 
 /** Edit (text) or delete one comment of a thread; deleting the last one deletes the thread. */
@@ -35,6 +36,9 @@ export interface CommentCommandActions {
   pageComment?(text: string): Promise<void>;
   /** Show Delete only where this person may delete (the server still decides). */
   canDelete?(thread: Thread): boolean;
+  /** Take a suggested edit over into the page (absent = this person may not edit it); throws when its words are gone. */
+  accept?(thread: Thread): Promise<void>;
+  decline?(threadId: string): Promise<void>;
 }
 
 /**
@@ -47,6 +51,7 @@ export interface CommentCommandActions {
  */
 export function CommentsSidebar({
   ydoc,
+  threads: given,
   user,
   canComment,
   editor,
@@ -54,7 +59,9 @@ export function CommentsSidebar({
   actions,
   noteId,
 }: {
-  ydoc: Y.Doc;
+  /** The live document that holds the threads; a host that keeps them elsewhere passes `threads` and `actions`. */
+  ydoc?: Y.Doc;
+  threads?: Thread[];
   user: { name: string; color: string };
   canComment: boolean;
   editor?: Editor | null;
@@ -64,7 +71,8 @@ export function CommentsSidebar({
    *  does not pass it, the control works out the page from where it is mounted. */
   noteId?: string | null;
 }) {
-  const threads = useThreads(ydoc);
+  const live = useThreads(ydoc);
+  const threads = given ?? live;
   const [tab, setTab] = useState<"open" | "resolved">("open");
 
   const open = threads.filter((t) => !t.resolved);
@@ -91,7 +99,7 @@ export function CommentsSidebar({
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <div style={{ flex: 1, fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--text-primary)" }}>Comments</div>
         {/* NP-CO-04: what this page may tell you about. Hidden for share-link guests (no inbox). */}
-        <PageNotificationLevelButton noteId={noteId} />
+        {hasPrismServer() && <PageNotificationLevelButton noteId={noteId} />}
       </div>
 
       <div className="prism-tabs" role="group" aria-label="Comment threads">
@@ -137,7 +145,7 @@ export function ThreadCard({
   focused,
   actions,
 }: {
-  ydoc: Y.Doc;
+  ydoc?: Y.Doc;
   thread: Thread;
   user: { name: string; color: string };
   canComment: boolean;
@@ -170,12 +178,12 @@ export function ThreadCard({
     if (!text) return;
     if (actions) void act(() => actions.reply(thread.id, text), () => setReply(""));
     else {
-      addReply(ydoc, thread.id, { author: user.name, color: user.color, text, createdAt: Date.now() });
+      addReply(ydoc!, thread.id, { author: user.name, color: user.color, text, createdAt: Date.now() });
       setReply("");
     }
   };
-  const resolve = (value: boolean) => (actions ? void act(() => actions.resolve(thread.id, value)) : setResolved(ydoc, thread.id, value, editor));
-  const remove = () => (actions ? void act(() => actions.remove(thread.id)) : deleteThread(ydoc, thread.id, editor));
+  const resolve = (value: boolean) => (actions ? void act(() => actions.resolve(thread.id, value)) : setResolved(ydoc!, thread.id, value, editor));
+  const remove = () => (actions ? void act(() => actions.remove(thread.id)) : deleteThread(ydoc!, thread.id, editor));
   const mayDelete = !actions || (actions.canDelete?.(thread) ?? true);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -214,14 +222,26 @@ export function ThreadCard({
           “{thread.quote}”
         </div>
       )}
+      {thread.replacement !== undefined && (
+        <div data-testid="suggested-edit" style={{ marginBottom: 6 }}>
+          <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{thread.outcome === "accepted" ? "Accepted: " : thread.outcome === "declined" ? "Declined: " : ""}{thread.replacement ? "Replace with" : "Take these words out"}</div>
+          {thread.replacement && <ins style={{ fontSize: "var(--text-sm)", overflowWrap: "anywhere" }}>{thread.replacement}</ins>}
+          {!thread.resolved && canComment && (
+            <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+              {actions?.accept && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.accept!(thread))}>Accept</button>}
+              {actions?.decline && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.decline!(thread.id))}>Decline</button>}
+            </div>
+          )}
+        </div>
+      )}
       {thread.comments.map((c, i) => (
         <CommentRow
           key={i}
           item={c as CommentItem & { editedAt?: number; agent?: boolean }}
           // Editing/deleting ONE comment is a raw Y.Doc write: not offered to command (suggest-only) users.
           own={!actions && canComment && c.author === user.name && !(c as { agent?: boolean }).agent}
-          onSave={(text) => changeComment(ydoc, thread.id, i, text, editor)}
-          onDelete={() => changeComment(ydoc, thread.id, i, null, editor)}
+          onSave={(text) => changeComment(ydoc!, thread.id, i, text, editor)}
+          onDelete={() => changeComment(ydoc!, thread.id, i, null, editor)}
         />
       ))}
 
@@ -245,9 +265,9 @@ export function ThreadCard({
             /* 16px so iOS doesn't zoom the viewport when this field is focused */
             className="prism-comment-input" style={{ flex: "1 1 120px", minWidth: 0, padding: "5px 8px", borderRadius: "var(--radius-sm)", background: "var(--glass)", border: "1px solid var(--glass-border)", color: "var(--text-primary)", outline: "none" }}
           />
-          <button onClick={() => resolve(true)} disabled={busy} title="Resolve" aria-label="Resolve thread" className="p-1 rounded-control prism-comment-icon" style={{ color: "var(--color-success)" }}>
+          {thread.replacement === undefined && <button onClick={() => resolve(true)} disabled={busy} title="Resolve" aria-label="Resolve thread" className="p-1 rounded-control prism-comment-icon" style={{ color: "var(--color-success)" }}>
             <Check size={14} />
-          </button>
+          </button>}
           {mayDelete && <DeleteButton confirm={confirmDelete} setConfirm={setConfirmDelete} onDelete={remove} label="Delete thread" />}
         </div>
         {replyMentions.menu}
@@ -369,8 +389,9 @@ function DeleteButton({ confirm, setConfirm, onDelete, label = "Delete comment" 
  * point there. It opens the host's comments drawer and carries the number of open threads — the
  * page's own and the ones anchored to text.
  */
-export function CommentsRowButton({ ydoc, open, onToggle }: { ydoc: Y.Doc; open: boolean; onToggle: () => void }) {
-  const count = useThreads(ydoc).filter((t) => !t.resolved).length;
+export function CommentsRowButton({ ydoc, threads, open, onToggle }: { ydoc?: Y.Doc; threads?: Thread[]; open: boolean; onToggle: () => void }) {
+  const live = useThreads(ydoc);
+  const count = (threads ?? live).filter((t) => !t.resolved).length;
   return (
     <button type="button" className="document-chrome-action focus-ring" aria-label={count ? `Comments (${count} open)` : "Comments"} title="Comments"
       aria-expanded={open} onClick={onToggle}>
