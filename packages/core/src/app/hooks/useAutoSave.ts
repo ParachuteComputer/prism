@@ -113,6 +113,10 @@ export function applyInPlace(noteId: string, content: string, updatedAt: string 
   return true;
 }
 
+const settledListeners = new Set<() => void>();
+/** An editor on a Markdown host became clean: a newer version that arrived while it was dirty can go in now. */
+export function onEditorSettled(fn: () => void): () => void { settledListeners.add(fn); return () => { settledListeners.delete(fn); }; }
+
 /** The save state of the editors mounted for a note ("clean" when there are none). */
 export function editorSaveState(noteId: string): EditorSaveState {
   const states = [...(pendingSaves.get(noteId) ?? [])].map((h) => h.state());
@@ -174,14 +178,23 @@ export function useAutoSave(
   const syncKey = useRef(`autosave:${noteId}:${++autosaveInstances}`).current;
   const retryRef = useRef<() => void>(() => {});
 
+  /** The last text saved still waits on the device: only its own delivery may replace it on screen. */
+  const queuedRef = useRef(false);
   const doSave = useCallback(async () => {
+    const settled = () => { if (client.pageFormat && !queuedRef.current) settledListeners.forEach((fn) => fn()); };
     if (inFlight.current) {
       await inFlight.current;
       if (!pendingRef.current) return;
     }
     const content = getContent();
     // Typed and taken back: nothing to save. Where a dirty page gets no notice (Markdown), it must count as clean again.
-    if (content === lastContentRef.current) { pendingRef.current = false; if (client.pageFormat && !parkedRef.current) touchedRef.current = false; markDirty(syncKey, false); return; }
+    if (content === lastContentRef.current) {
+      pendingRef.current = false;
+      if (client.pageFormat && !parkedRef.current) { touchedRef.current = heldRef.current = false; setSaveError(null); reportSaveFailure(syncKey, null); }
+      markDirty(syncKey, false);
+      settled();
+      return;
+    }
     pendingRef.current = false;
     setIsSaving(true);
     setSaveError(null);
@@ -205,8 +218,9 @@ export function useAutoSave(
         const result = saved as (Note & { _queued?: boolean; _merged?: boolean }) | undefined;
         // Saved together with somebody else's edit: the editor still shows only its own text, so
         // it stays on its old base until the merged page has been put into it (`applyInPlace`).
-        if (result && !result._queued && !result._merged && !result._queued && typeof result.updatedAt === "string" && result.updatedAt) baseRef.current = { id: noteId, base: result.updatedAt, content };
+        if (result && !result._queued && !result._merged && typeof result.updatedAt === "string" && result.updatedAt) baseRef.current = { id: noteId, base: result.updatedAt, content };
         else baseRef.current = { ...baseRef.current, content };
+        queuedRef.current = !!result?._queued;
         lastContentRef.current = content;
         wroteRef.current = true;
         heldRef.current = false;
@@ -252,6 +266,7 @@ export function useAutoSave(
     inFlight.current = operation;
     try { await operation; }
     finally { if (inFlight.current === operation) inFlight.current = null; }
+    settled();
   }, [noteId, getContent, mutateAsync, client, sourceScope]);
 
   // Schedule a debounced save
@@ -299,7 +314,7 @@ export function useAutoSave(
       baseContent: () => baseRef.current.content,
       rebase: (updatedAt) => { baseRef.current = { ...baseRef.current, base: updatedAt }; },
       ...(applyRef.current ? { apply: (body: string) => applyRef.current!(body) } : {}),
-      adopted: (body, updatedAt) => { baseRef.current = { id: noteId, base: updatedAt ?? baseRef.current.base, content: body }; lastContentRef.current = body; },
+      adopted: (body, updatedAt) => { baseRef.current = { id: noteId, base: updatedAt ?? baseRef.current.base, content: body }; lastContentRef.current = body; queuedRef.current = false; },
     };
     const set = pendingSaves.get(noteId) ?? new Set<PendingSaveHandle>();
     set.add(handle);

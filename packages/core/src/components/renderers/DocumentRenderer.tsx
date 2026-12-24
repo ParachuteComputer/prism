@@ -234,9 +234,8 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
   ], [handleWikilinkNavigate, upload, uploadFile, unfurl, readOnly, governed, childPages]);
   const [initialHtml, setInitialHtml] = useState<string | null>(null);
   const contentRef = useRef<string>(note.content);
-  /** Markdown host: the stored text this editor is built on, and whether contentRef is the editor's HTML yet. */
+  /** Markdown host: the stored text this editor is built on. contentRef differs from it once it holds the editor's HTML. */
   const sourceRef = useRef(note.content ?? "");
-  const editedRef = useRef(false);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   // Convert markdown → HTML on load
@@ -293,7 +292,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
     lastKnownContent.current = note.content;
   }, [note.content, note.id, claimReview]);
 
-  const getContent = useCallback(() => (markdown && editedRef.current ? writePage(contentRef.current, sourceRef.current) : contentRef.current), [markdown]);
+  const getContent = useCallback(() => (markdown && (contentRef.current ?? "") !== sourceRef.current ? writePage(contentRef.current, sourceRef.current) : contentRef.current), [markdown]);
   const onSaved = useCallback((content: string) => {
     lastUserSavedContent.current = content;
     sourceRef.current = content;
@@ -303,7 +302,6 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
     if (!ed || ed.isDestroyed || unsafe || unsafePage(body)) return false;
     putPage(ed, readPage(body));
     sourceRef.current = contentRef.current = body;
-    editedRef.current = false;
     pristineHtml.current.set(ed, withoutTrailingEmptyParagraphs(ed.getHTML()));
     return true;
   }, [unsafe]);
@@ -358,7 +356,6 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
         pristineHtml.current.set(editor, null); // edited: every change from here on is saved
       }
       contentRef.current = html;
-      editedRef.current = true;
       scheduleSave();
     },
   }, [initialHtml]); // Re-create editor when initialHtml changes

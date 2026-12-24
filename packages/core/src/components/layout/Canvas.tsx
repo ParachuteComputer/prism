@@ -2,7 +2,7 @@ import { isAccessUnavailable } from "../../data/VaultClient";
 import { noteLinkTitle } from "../../lib/wikilinks";
 import { isVaultNoteId } from "../../lib/noteIdentity";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { applyInPlace, editorSaveState, flushPendingSaves, remoteAdoption } from "../../app/hooks/useAutoSave";
+import { applyInPlace, editorSaveState, flushPendingSaves, onEditorSettled, remoteAdoption } from "../../app/hooks/useAutoSave";
 import { RemoteUpdateBar, RemoteUpdateContext, type RemoteUpdateHost } from "./RemoteUpdate";
 import { Compass } from "lucide-react";
 import { useUIStore } from "../../app/stores/ui";
@@ -233,6 +233,8 @@ export function Canvas() {
     setAdoptTick((n) => n + 1);
     return true;
   }, []);
+  const [settled, setSettled] = useState(0);
+  useEffect(() => (merges ? onEditorSettled(() => setSettled((n) => n + 1)) : undefined), [merges]);
   useEffect(() => {
     if (!plainNote) { shown.current = null; setRemotePending(null); return; }
     const content = plainNote.content ?? "";
@@ -248,7 +250,7 @@ export function Canvas() {
     if (merges && verdict === "dirty") return;
     if (verdict === "clean" && !interacting() && adopt(plainNote.id, content)) return;
     setRemotePending({ id: plainNote.id, content, updatedAt: plainNote.updatedAt ?? null, canAdopt: verdict !== "draft" });
-  }, [plainNote, plainKey, adopt, interacting, merges]);
+  }, [plainNote, plainKey, adopt, interacting, merges, settled]);
   const pendingHere = remotePending && plainNote && remotePending.id === plainNote.id ? remotePending : null;
   // A renderer with its own review surface (the document preview) shows the pending version there.
   useEffect(() => {

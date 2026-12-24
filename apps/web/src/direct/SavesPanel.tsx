@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Choice } from "@prism/core/merge3";
-import { OPEN_SAVED_CHANGES_EVENT, flushAllPendingSaves, reportPendingWrites } from "@prism/core/shell";
+import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, flushAllPendingSaves, reportPendingWrites } from "@prism/core/shell";
 import { session, signIn, signOut } from "./hub";
-import { decide, drop, kept, mergeOf, subscribe, type Review } from "./saves";
+import { REFUSED, decide, dismiss, drop, kept, mergeOf, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
 const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
@@ -12,10 +12,11 @@ function Question({ review, done }: { review: Review; done: () => void }) {
   const [choices, setChoices] = useState<Array<Choice | undefined>>([]);
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState(false);
   const send = async () => {
     setBusy(true);
     try { if (await decide(review, choices as Choice[])) done(); else setSaid("You typed more meanwhile. Look once more."); }
-    catch { setSaid("Not saved: no connection. Both versions are still here."); }
+    catch (e) { setSaid(`Not saved. ${e instanceof TypeError ? "No connection." : (e instanceof VaultRequestError && REFUSED[e.status]) || "Something went wrong."} Both versions are still here.`); setRefused(e instanceof VaultRequestError && !!REFUSED[e.status]); }
     finally { setBusy(false); }
   };
   return (
@@ -35,6 +36,7 @@ function Question({ review, done }: { review: Review; done: () => void }) {
         </fieldset>
       ))}
       <button type="button" disabled={busy || clashes.some((_c, i) => !choices[i])} onClick={() => void send()}>Save page</button>
+      {refused && <button type="button" onClick={() => dismiss(review)}>Discard my text</button>}
       <span role="status">{said}</span>
     </section>
   );

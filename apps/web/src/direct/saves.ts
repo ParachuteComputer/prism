@@ -18,17 +18,17 @@ interface Kept { waiting: Waiting[]; reviews: Review[] }
 const tab = crypto.randomUUID();
 const EMPTY: Kept = { waiting: [], reviews: [] };
 const place = () => `prism-direct:saves:${scope()}`;
-let shown: { raw: string | null; kept: Kept } = { raw: null, kept: EMPTY };
+let shown: { at: string; raw: string | null; kept: Kept } = { at: "", raw: null, kept: EMPTY };
 /** Always from disk: another tab may have written. The same object while nothing changed. */
-export function kept(): Kept {
-  const raw = localStorage.getItem(place());
-  if (raw !== shown.raw) shown = { raw, kept: raw ? (JSON.parse(raw) as Kept) : EMPTY };
+export function kept(at = place()): Kept {
+  const raw = localStorage.getItem(at);
+  if (raw !== shown.raw || at !== shown.at) shown = { at, raw, kept: raw ? (JSON.parse(raw) as Kept) : EMPTY };
   return shown.kept;
 }
 const listeners = new Set<() => void>();
 export function subscribe(fn: () => void): () => void { listeners.add(fn); window.addEventListener("storage", fn); return () => { listeners.delete(fn); window.removeEventListener("storage", fn); }; }
-/** Throws when the device is full: the caller then still holds the text and says so. */
-function keep(change: (k: Kept) => Kept): void { localStorage.setItem(place(), JSON.stringify(change(kept()))); listeners.forEach((fn) => fn()); }
+/** Throws when the device is full: the caller then still holds the text and says so. `at`: whose, fixed before any waiting. */
+function keep(at: string, change: (k: Kept) => Kept): void { localStorage.setItem(at, JSON.stringify(change(kept(at)))); listeners.forEach((fn) => fn()); }
 
 /** The kinds Prism opens in its Markdown page editor (Registry.ts). A canvas or a sheet is never merged by paragraph. */
 const isText = (note: Note) => ["document", "note", "briefing", "project", "task", "bioregion-entity"].includes(inferContentType(note));
@@ -36,11 +36,12 @@ export const mergeOf = (r: Review): Merge => (r.merges ? merge3(r.mine, r.base, 
 const read = async (id: string) => toNote(await vault<Rec>("GET", `/records/${encodeURIComponent(id)}`));
 
 /** Send one text. Returns the page as stored; `_merged` when it holds somebody else's edit too. */
-async function deliver(w: Waiting): Promise<Note & { _merged?: boolean }> {
+async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boolean }> {
   let text = w.mine, rev = w.base.rev;
   // Saved after all (the person typed on until it fitted): an earlier question about it is over.
-  const settled = () => { if (kept().reviews.some((r) => r.key === w.key)) drop(w.key); };
+  const settled = () => { if (kept(at).reviews.some((r) => r.key === w.key)) answered(at, w.key); };
   for (let tries = 0; tries < 5; tries++) {
+    if (place() !== at) throw new VaultRequestError(401, "Signed out.");
     try {
       const note = toNote(await vault<Rec>("PATCH", `/records/${encodeURIComponent(w.note.id)}`, { body: text, if_updated_at: rev }));
       settled();
@@ -54,7 +55,7 @@ async function deliver(w: Waiting): Promise<Note & { _merged?: boolean }> {
     const merged = now.content === w.base.body ? w.mine : isText(now) ? mergeClean(w.mine, w.base.body, now.content) : null;
     if (merged === null) {
       const review: Review = { key: w.key, note: { ...now, content: "" }, mine: w.mine, base: w.base.body, theirs: now.content, rev: now.updatedAt!, merges: isText(now) };
-      keep((k) => ({ ...k, reviews: [...k.reviews.filter((r) => r.key !== w.key), review] }));
+      keep(at, (k) => ({ ...k, reviews: [...k.reviews.filter((r) => r.key !== w.key), review] }));
       throw new VaultRequestError(409, "Both sides changed the same paragraph.");
     }
     if (merged === now.content) { settled(); return { ...now, _merged: true }; }
@@ -64,18 +65,21 @@ async function deliver(w: Waiting): Promise<Note & { _merged?: boolean }> {
 }
 
 export async function save(note: Note, mine: string, base: Base): Promise<Note & { _queued?: boolean; _merged?: boolean }> {
+  const at = place(), direct = `${note.id}|${base.rev}|${tab}`;
   const before = [...kept().waiting].reverse().find((w) => w.note.id === note.id);
   const wait = () => {
-    keep((k) => {
+    keep(at, (k) => {
       // The next save of the same typing replaces the one still waiting, on the same base.
       const last = k.waiting.findIndex((w) => w.note.id === note.id && w.mine === base.body);
-      const entry: Waiting = { key: `${note.id}|${crypto.randomUUID()}`, note: { ...note, content: "" }, mine, base };
+      // Still the draft an open question is about? Then it answers to the same key, and settles or replaces that question.
+      const same = k.reviews.some((r) => r.key === direct && r.base === base.body) && !k.waiting.some((w) => w.key === direct);
+      const entry: Waiting = { key: same ? direct : `${note.id}|${crypto.randomUUID()}`, note: { ...note, content: "" }, mine, base };
       return { ...k, waiting: last >= 0 ? k.waiting.map((w, i) => (i === last ? { ...w, mine } : w)) : [...k.waiting, entry] };
     });
     return { ...note, content: mine, updatedAt: base.rev, _queued: true };
   };
   if (before || !navigator.onLine) { const queued = wait(); if (navigator.onLine) void flush(); return queued; }
-  try { return await deliver({ key: `${note.id}|${base.rev}|${tab}`, note, mine, base }); }
+  try { return await deliver(at, { key: direct, note, mine, base }); }
   catch (error) {
     if (error instanceof VaultRequestError && error.status === 409) throw error;
     // No answer, no access, a server fault: the text waits on this device, and says why if it can't go.
@@ -88,33 +92,34 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
 const later = () => { clearTimeout(again); again = setTimeout(() => void flush(), Math.min(300_000, 2_000 * 2 ** waits++)); };
-const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
+export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
 export function flush(): Promise<void> {
   return navigator.locks.request("prism-direct:flush", async () => {
-    const passed = new Set<string>();
+    const at = place(), passed = new Set<string>(); // pages that can't go now; the others still do
+    let retry = false;
     for (;;) {
-      const next = kept().waiting.find((w) => !passed.has(w.key));
-      if (!next) return;
+      const next = kept(at).waiting.find((w) => !passed.has(w.note.id));
+      if (!next) { if (retry && navigator.onLine) later(); return; }
       let done: (Note & { _merged?: boolean }) | null = null;
-      try { done = await deliver(next); }
+      try { done = await deliver(at, next); }
       catch (error) {
-        const status = error instanceof TypeError ? 0 : error instanceof VaultRequestError ? error.status : null;
-        if (status === null) throw error;
+        const status = error instanceof VaultRequestError ? error.status : 0;
         if (status === 401) return; // signed out by the hub: signing in again sends it
-        if (!status || status === 408 || status === 429 || status >= 500) { if (navigator.onLine) later(); return; }
+        if (error instanceof TypeError) { if (navigator.onLine) later(); return; } // no connection: nothing else gets through either
+        if (!status || status === 408 || status === 429 || status >= 500) { passed.add(next.note.id); retry = true; continue; } // or an answer that made no sense
         if (status !== 409) { // the vault said no: the text stays here
-          passed.add(next.key);
+          passed.add(next.note.id);
           const problem = REFUSED[status] ?? `The vault refused this save (${status}).`;
-          keep((k) => ({ ...k, waiting: k.waiting.map((w) => (w.key === next.key ? { ...w, problem } : w)) }));
+          keep(at, (k) => ({ ...k, waiting: k.waiting.map((w) => (w.key === next.key ? { ...w, problem } : w)) }));
           continue;
         }
       }
       waits = 0;
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
-      keep((k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
+      keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
       noteChanged(next.note.id);
     }
   });
@@ -125,19 +130,28 @@ export const unsent = (id: string): Note | null => {
   const w = [...kept().waiting].reverse().find((x) => x.note.id === id);
   return w ? { ...w.note, content: w.mine, updatedAt: w.base.rev } : null;
 };
-export const drop = (key: string) => keep((k) => ({ waiting: k.waiting.filter((w) => w.key !== key), reviews: k.reviews.filter((r) => r.key !== key) }));
+/** The person lets a text go that the vault won't take. */
+export const drop = (key: string) => keep(place(), (k) => ({ ...k, waiting: k.waiting.filter((w) => w.key !== key) }));
+/** A question is over. Words typed since may wait under the same key: they stay. */
+const answered = (at: string, key: string) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => r.key !== key) }));
+function close(at: string, review: Review): void {
+  const id = review.note.id;
+  answered(at, review.key);
+  if (editorSaveState(id) === "parked") { discardPendingSaves(id); useUIStore.getState().bumpNoteRevision(id); }
+  noteChanged(id);
+}
+/** Give up my side of a question. */
+export const dismiss = (review: Review) => close(place(), review);
 
 /** Save the page as the person decided. False: something changed meanwhile, look again. */
 export async function decide(review: Review, choices: Choice[]): Promise<boolean> {
-  const id = review.note.id;
-  const parked = editorSaveState(id) === "parked";
-  if (parked) await flushPendingSaves(id).catch(() => undefined); // words typed since belong in "yours"
-  if (!kept().reviews.some((r) => r.key === review.key && r.mine === review.mine && r.theirs === review.theirs)) return false;
+  const id = review.note.id, at = place();
+  // Words typed since belong in "yours". A clash is the expected answer; any other failure leaves them only in the editor: stop.
+  if (editorSaveState(id) === "parked") await flushPendingSaves(id).catch((e: unknown) => { if (!(e instanceof VaultRequestError && e.status === 409)) throw e; });
+  if (!kept(at).reviews.some((r) => r.key === review.key && r.mine === review.mine && r.theirs === review.theirs)) return false;
   const text = resolveMerge(mergeOf(review), (_c, i) => choices[i]!);
-  try { if (text !== review.theirs) await deliver({ key: `${id}|${crypto.randomUUID()}`, note: review.note, mine: text, base: { rev: review.rev, body: review.theirs } }); }
+  try { if (text !== review.theirs) await deliver(at, { key: `${id}|${crypto.randomUUID()}`, note: review.note, mine: text, base: { rev: review.rev, body: review.theirs } }); }
   catch (error) { if (!(error instanceof VaultRequestError && error.status === 409)) throw error; } // it moved again: a new question replaces this one
-  drop(review.key);
-  if (parked) { discardPendingSaves(id); useUIStore.getState().bumpNoteRevision(id); }
-  noteChanged(id);
+  close(at, review);
   return true;
 }

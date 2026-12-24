@@ -79,10 +79,12 @@ export async function signOut(): Promise<void> {
 
 /** One call to the vault's record API. No answer at all rejects with fetch's own TypeError. */
 export async function vault<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const who = scope(); // a call begun by one person never goes out with another's key
+  const mine = (token: string) => { if (scope() !== who) throw new VaultRequestError(401, "Signed out."); return token; };
   const send = (token: string) => fetch(`${vaultUrl()}/api${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const token = await key();
+  const token = mine(await key());
   let r = await send(token);
-  if (r.status === 401) r = await send(await key(token));
+  if (r.status === 401) r = await send(mine(await key(token)));
   const text = await r.text();
   if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
   return (text ? JSON.parse(text) : undefined) as T;
