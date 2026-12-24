@@ -582,9 +582,10 @@ export interface DuplicateResult {
   filesFailed: number;
 }
 /** What the toast says after a duplicate: "Duplicated “X”" / "Duplicated 4 pages (1 skipped)". */
-export function duplicateSummary(title: string, r: Pick<DuplicateResult, "created" | "skipped" | "droppedTags" | "privateKept"> & { sharingKept?: number; uncleaned?: number; liveIncomplete?: boolean }): string {
+export function duplicateSummary(title: string, r: Pick<DuplicateResult, "created" | "skipped" | "droppedTags" | "privateKept"> & { rows?: number; sharingKept?: number; uncleaned?: number; liveIncomplete?: boolean }): string {
   const skipped = r.skipped ? ` (${r.skipped} skipped)` : "";
   let text = r.created > 1 || r.skipped ? `Duplicated ${r.created} ${r.created === 1 ? "page" : "pages"}${skipped}` : `Duplicated “${title}”`;
+  if (r.rows) text += `. ${r.rows === 1 ? "Its 1 row was" : `Its ${r.rows} rows were`} not copied`;
   if (r.privateKept) text += `. ${r.privateKept === 1 ? "A private page" : `${r.privateKept} private pages`} stayed private to you`;
   if (r.sharingKept) text += `. ${r.sharingKept === 1 ? "1 page" : `${r.sharingKept} pages`} kept private because ${r.sharingKept === 1 ? "it" : "they"} had ${r.sharingKept === 1 ? "its" : "their"} own sharing`;
   if (r.uncleaned) text += `. ${r.uncleaned === 1 ? "1 very large page was" : `${r.uncleaned} very large pages were`} copied as ${r.uncleaned === 1 ? "it is" : "they are"}`;

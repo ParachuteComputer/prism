@@ -83,22 +83,23 @@ const failOnce = async (match: (r: Route) => boolean) => {
 
 test("move stopped half-way: the rest is named, and finishing it moves only the rest", async () => {
   const top = await api.make("Half/Bed", "# Bed\n"), sub = await api.make("Half/Bed/Peas", "Peas.\n");
-  const heal = await failOnce((r) => r.request().method() === "PATCH" && r.request().url().includes(sub.id));
+  const heal = await failOnce((r) => r.request().method() === "PATCH" && r.request().url().includes(top.id));
   const r = await asAna((c, id) => c.movePage(id, { newParentPath: "Barn" }), top.id); await heal();
-  expect(r).toMatchObject({ ok: false, partial: { remaining: 1, failed: { id: sub.id } } });
-  expect((await api.stored(sub.id)).path).toBe("Half/Bed/Peas");
-  expect(await asAna((c, a) => c.movePage(a.id, { moveId: a.moveId }), { id: top.id, moveId: r.partial!.resume.moveId })).toMatchObject({ ok: true, moved: [{ id: sub.id }] });
+  expect(r).toMatchObject({ ok: false, moved: [{ id: sub.id }], partial: { remaining: 1, failed: { id: top.id } } });
+  expect(await paths("Half/")).toEqual(["Half/Bed"]); // the page stays until everything inside has gone
+  expect(await asAna((c, a) => c.movePage(a.id, { moveId: a.moveId }), { id: top.id, moveId: r.partial!.resume.moveId })).toMatchObject({ ok: true, moved: [{ id: top.id }] });
   expect(await paths("Barn/")).toEqual(["Barn/Bed", "Barn/Bed/Peas"]);
 });
 
-test("move whose answer is lost: the page is looked at again, and its sub-pages follow; still no connection, and the same move finishes it later", async () => {
+test("move whose answer is lost: the vault is asked where things are; still no connection, and the same move finishes it later", async () => {
   const lose = (more: (r: Route) => boolean) => { let sent = false; return ana.page.route("**/api/records**", async (r) => { if (!sent && r.request().method() === "PATCH") { sent = true; await r.fetch(); return r.abort(); } return sent && more(r) ? r.abort() : r.continue(); }); };
   const one = await api.make("Unsure/Bed", "Bed.\n"); await api.make("Unsure/Bed/Peas", "Peas.\n");
   await lose(() => false); expect(await asAna((c, id) => c.movePage(id, { newParentPath: "Sure" }), one.id)).toMatchObject({ ok: true }); await ana.page.unroute("**/api/records**");
   expect(await paths("Sure/")).toEqual(["Sure/Bed", "Sure/Bed/Peas"]);
-  await lose(() => true); expect(await refused((c, id) => c.movePage(id, { newParentPath: "Later" }), one.id)).toBe("unclear"); await ana.page.unroute("**/api/records**");
-  expect(await paths("Later/")).toEqual(["Later/Bed"]);
+  await lose(() => true); expect(await asAna((c, id) => c.movePage(id, { newParentPath: "Later" }), one.id)).toMatchObject({ ok: false, partial: { remaining: 2 } }); await ana.page.unroute("**/api/records**");
+  expect(await paths("Sure/")).toEqual(["Sure/Bed"]);
   expect(await asAna((c, id) => c.movePage(id, { newParentPath: "Later" }), one.id)).toMatchObject({ ok: true }); expect(await paths("Later/")).toEqual(["Later/Bed", "Later/Bed/Peas"]);
+  expect(await asAna((c, id) => c.movePage(id, { newParentPath: "", moveId: "Later/Bed" }), one.id)).toMatchObject({ ok: true, moved: [] }); // "Finish move" pressed once too often
 });
 
 test("Trash stopped half-way says so, and asking again finishes it", async () => {
@@ -113,11 +114,11 @@ test("duplicate: a file keeps its ending, a title with a slash stays one name, a
   const csv = await api.make("Kinds/budget.csv", "a,b\n1,2\n"), project = await api.make("Kinds/food/PROJECT", "Food.\n", { fields: { title: "Food / Water" } });
   const typed = await api.make("Kinds/Typed", "One.\n", { types: ["org.example/plan"] });
   const base = await api.make("Kinds/Books", "", { fields: { prism_type: "database", prism_database: { version: 1, source: { tags: ["book"] }, views: [] } } });
-  await api.make("Kinds/Books/One", "One.\n", { tags: ["book"] }); await api.make("Kinds/Books/About", "About.\n");
+  await api.make("Kinds/Books/One", "One.\n", { tags: ["book"] }); await api.make("Kinds/Books/One/Inside", "Inside.\n"); await api.make("Kinds/Books/About", "About.\n");
   const copy = (id: string) => asAna((c, a) => c.duplicatePage(a, { requestId: a }), id);
   expect((await copy(csv.id)).path).toBe("Kinds/budget (copy).csv"); expect((await copy(project.id)).path).toBe("Kinds/food/Food-Water (copy)");
   expect(await api.stored((await copy(typed.id)).id)).toMatchObject({ types: ["org.example/plan"], tags: [] });
-  expect(await copy(base.id)).toMatchObject({ created: 2, rows: 1 }); expect(await paths("Kinds/Books (copy)/")).toEqual(["Kinds/Books (copy)/About"]);
+  expect(await copy(base.id)).toMatchObject({ created: 2, rows: 1, skipped: 1 }); expect(await paths("Kinds/Books (copy)/")).toEqual(["Kinds/Books (copy)/About"]);
 });
 
 test("duplicate: the copy holds its own sub-pages, points at them, keeps its names, and has no history of comments", async () => {
