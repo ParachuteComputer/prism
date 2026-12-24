@@ -12,7 +12,12 @@ export const CommentMark = Mark.create({
   inclusive: false,
   excludes: "",
   addAttributes() {
-    return { id: { default: null }, resolved: { default: false } };
+    // Written below as data-* attributes, so they are read back from there: without this every
+    // re-read of a stored page (an edit from outside Prism) unpinned all of its comments.
+    return {
+      id: { default: null, parseHTML: (el: Element) => el.getAttribute("data-comment-id") || null },
+      resolved: { default: false, parseHTML: (el: Element) => el.getAttribute("data-resolved") === "true" },
+    };
   },
   parseHTML() {
     return [{ tag: "span[data-comment-id]" }];
