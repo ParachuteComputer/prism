@@ -10,6 +10,35 @@
 
 ---
 
+## This is a fork
+
+This is a Parachute-native fork of [`omniharmonic/prism`](https://github.com/omniharmonic/prism) by
+Benjamin Gleason Ross, who wrote Prism: the editor, the databases, the server and the apps are his work.
+The fork adds one thing, the **direct client**: Prism's web app speaking straight to a
+[Parachute](https://parachute.computer) hub and vault, with **no Prism Server**. Same licence, AGPL-3.0.
+
+**The direct client** signs you in at your own hub ("Connect to Parachute"), keeps pages as Markdown
+records in your vault, and does the following there:
+
+- edit pages, also offline; two people's edits are merged paragraph by paragraph, and when both changed
+  the same one, you are asked;
+- page history and restore, move, duplicate, Trash, files, databases, wiki links;
+- names with dots, such as `computer.parachute/release-note`, like any other tag;
+- open a page **read-only**, and say why, when it holds something Markdown would lose (comments,
+  suggested edits, some formatting).
+
+It has no live cursors, comments, sharing, inbox, messages or agent: those need Prism Server, so they are not shown.
+
+```bash
+npm install
+cd apps/web && npm run build:direct     # → apps/web/dist-direct, static files; serve them, open direct.html
+```
+
+It needs Parachute 0.9.1 or newer. If you serve a changed copy, build it with `VITE_PRISM_SOURCE_URL=<your source>`. More: [`apps/web/README.md`](apps/web/README.md).
+
+Everything below is upstream's own description of the full Prism, with its server. Its downloads and
+releases are upstream's, not this fork's.
+
 ## What Prism is
 
 Prism is a workspace you run yourself. Your data lives in a [Parachute](https://parachute.computer)
@@ -72,6 +101,7 @@ keeps a backup, and rolls back if the new version does not come up healthy.
 npm run check                       # type checks + static guards (what CI runs first)
 cd apps/server && npm test          # the server suite
 npm run dev -w @prism/web           # the web app with hot reload
+npm run test:direct -w @prism/web   # the direct client, against a real throwaway Parachute
 ```
 
 | Path | What it is |
@@ -95,7 +125,7 @@ with [Parachute](https://github.com/ParachuteComputer) (also AGPL-3.0, a separat
 
 ## Credits
 
-Built by Benjamin Gleason Ross ([@omniharmonic](https://github.com/omniharmonic)), on
+Prism is built by Benjamin Gleason Ross ([@omniharmonic](https://github.com/omniharmonic)), on
 [Parachute](https://parachute.computer), [Tauri](https://tauri.app),
 [TipTap](https://tiptap.dev), [Yjs](https://yjs.dev) and [Hocuspocus](https://tiptap.dev/hocuspocus),
 with [Claude Code](https://claude.com/claude-code).

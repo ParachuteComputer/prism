@@ -20,7 +20,9 @@ Server** (`apps/server`, Hono + SQLite) is the single trust boundary.
 - **Every `/api` call in `apps/web` goes through `serverFetch`.** New server routes stay
   under `/api/*` or join the service-worker denylist (`npm run check:sw`).
   The one exception is the direct client (`src/direct`): it has no server and calls the
-  vault only through `vault()` in `hub.ts` and the live socket in `live.ts`.
+  vault only through `vault()` / `ask()` in `hub.ts` (always `/api/records`, never `/api/notes`) and the live
+  socket in `live.ts`. A shared screen only a server can fill asks `hasPrismServer()` first. Its tests:
+  `npm run test:direct -w @prism/web` (needs `PARACHUTE_CORE`). See `apps/web/README.md`.
 - **No `window.prompt`/`confirm`/`alert`** in shipped UI (`check:dialogs`); text to the
   clipboard only through `lib/clipboard.ts` (`check:clipboard`).
 - **Any editor schema change bumps `COLLAB_SCHEMA_VERSION`.**

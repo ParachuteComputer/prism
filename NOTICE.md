@@ -10,6 +10,14 @@ Prism is distributed in the hope that it will be useful, but WITHOUT ANY WARRANT
 even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 GNU Affero General Public License for more details.
 
+## This fork
+
+This copy is a modified version of Prism, forked from https://github.com/omniharmonic/prism at commit
+`80bd3fa` and changed since December 2026: it adds a client that talks to a Parachute hub and vault
+without a Prism Server (`apps/web/src/direct`), and the changes in the shared code that client needed. The
+git history names each change and its date. The original copyright and licence above are unchanged, and
+the fork is under the same licence (`AGPL-3.0-only`).
+
 ## In plain words (not a substitute for the licence)
 
 - You may use, study, change and share Prism, including for your work and your business.

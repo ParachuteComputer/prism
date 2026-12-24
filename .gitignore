@@ -83,3 +83,6 @@ apps/web/dist-native.modules.json
 
 # A host bundle unpacked into the checkout for setup (README "Get started")
 /prism-host-*/
+
+# Pictures for WALKTHROUGH.md (apps/web/e2e-direct/walkthrough.spec.ts)
+/walkthrough/
