@@ -111,8 +111,8 @@ export function pagesOver(client: Host): Pages {
     // ── move ──────────────────────────────────────────────────────────────────
     /**
      * What is inside goes first, the page itself last: until everything has moved, the page stands where it was,
-     * and the same move asked for again takes the rest. Nothing to remember, and no sub-page can be left behind
-     * by a lost answer. (`moveId` in "Finish move" is simply where the page is going.) Core repairs `[[links]]`.
+     * and the same move asked for again takes the rest. Nothing to remember. (Somebody who sends the page
+     * elsewhere instead, after being told it is half moved, leaves what had gone where it went, in the tree.) (`moveId` in "Finish move" is simply where the page is going.) Core repairs `[[links]]`.
      */
     movePage: async (id, request: MoveRequest): Promise<MoveResult> => {
       const [root, tree] = await Promise.all([live(id), client.listTree()]);
