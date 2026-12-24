@@ -52,9 +52,9 @@ export async function finishSignIn(): Promise<void> {
 async function take(who: Pick<Session, "hub" | "vault" | "clientId">, grant: Record<string, string>): Promise<Session> {
   const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, ...grant }) });
   if (!r.ok) {
-    const s = session();
-    if (grant.grant_type === "refresh_token" && r.status < 500 && s) { localStorage.setItem(SESSION, JSON.stringify({ ...s, ended: true })); window.dispatchEvent(new Event("storage")); }
-    throw new VaultRequestError(r.status < 500 ? 401 : r.status, "The hub did not give a key.");
+    const s = session(), later = r.status >= 500 || r.status === 408 || r.status === 429; // busy is not a refusal: the key is still good
+    if (grant.grant_type === "refresh_token" && !later && s) { localStorage.setItem(SESSION, JSON.stringify({ ...s, ended: true })); window.dispatchEvent(new Event("storage")); }
+    throw new VaultRequestError(later ? r.status : 401, "The hub did not give a key.");
   }
   const t = (await r.json()) as { access_token: string; refresh_token: string; expires_in: number };
   const claims = JSON.parse(atob(t.access_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { sub: string };

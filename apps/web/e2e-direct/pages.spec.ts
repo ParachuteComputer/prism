@@ -242,6 +242,19 @@ test("a wiki link in a table and in a callout: shown by its label, opened, kept 
   await until("saved", async () => (await api.stored(rec.id)).body === body.replace("Peas", "Peas early"));
 });
 
+test("a hub too busy to renew the key is not a hub that ended it: the words wait, then go by themselves", async () => {
+  const rec = await api.make("Who/Busy", "One.\n"); await ana.open(rec.id);
+  let asked = 0;
+  await ana.page.route("**/oauth/token", (r) => { asked++; return r.fulfill({ status: 429, headers: { "access-control-allow-origin": "*" }, body: "{}" }); });
+  await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)!) as object, expires: 0 })); });
+  await ana.type("One.", " Patient words.");
+  await expect(ana.page.getByTestId("waiting")).toBeVisible();
+  expect(asked).toBeGreaterThan(0);
+  await expect(ana.page.getByTestId("ended")).toHaveCount(0);
+  await ana.page.unroute("**/oauth/token");
+  await until("sent without being asked", async () => (await api.stored(rec.id)).body === "One. Patient words.\n", 60_000);
+});
+
 test("connected as: the vault and hub are named; access that ends says so, keeps the words, and connecting again sends them", async () => {
   const rec = await api.make("Who/Page", "One.\n"); await ana.open(rec.id);
   await ana.page.getByRole("button", { name: "Account menu" }).click();
