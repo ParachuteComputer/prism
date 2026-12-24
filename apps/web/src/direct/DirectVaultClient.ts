@@ -36,7 +36,7 @@ async function linksOf(id: string, direction: "out" | "in"): Promise<VaultLink[]
   const out: VaultLink[] = [];
   for (let offset: number | undefined = 0; offset !== undefined;) {
     const r: { links?: { items: LinkItem[]; next_offset?: number } } = await vault("GET", `${at(id)}${query({ include_body: false, include_links: JSON.stringify({ direction, limit: 100, offset }) })}`);
-    for (const l of r.links?.items ?? []) if (l.id) out.push({ sourceId: direction === "out" ? id : l.id, targetId: direction === "out" ? l.id : id, relationship: l.relationship, metadata: l.fields });
+    for (const l of r.links?.items ?? []) if (l.id && l.relationship !== "comment-on") out.push({ sourceId: direction === "out" ? id : l.id, targetId: direction === "out" ? l.id : id, relationship: l.relationship, metadata: l.fields });
     offset = r.links?.next_offset;
   }
   return out;

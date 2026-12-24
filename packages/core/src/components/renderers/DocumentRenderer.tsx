@@ -506,7 +506,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
           callout sits there, so they are the start of the keyboard toolbar row instead — the ONE
           formatting surface there (for a reader: only while text is selected). */}
       {editor && !coarse && <BubbleMenu editor={editor} pluginKey="documentSelectionActions" shouldShow={({ state }) => !state.selection.empty && !blockSelectionActive(state)}>
-        <div className="document-selection-actions"><SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} /></div>
+        <div className="document-selection-actions"><SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} canSuggest={comments?.canSuggest} /></div>
       </BubbleMenu>}
       {/* The page's chrome row (no formatting commands on read-only surfaces). It carries the
           backlinks count at every width, without another strip under the title. */}
@@ -514,7 +514,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
         trailing={!readOnly ? <>{comments?.button}<BacklinksPill inline noteId={note.id} title={leafTitle(note.path, note.metadata) ?? ""} /></> : undefined}>
         {!notEditable && <EditorToolbarCommands editor={editor} />}
       </FormattingBar>}
-      {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} />} />}
+      {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} onComment={comments?.onComment} onSuggest={comments?.onSuggest} canSuggest={comments?.canSuggest} />} />}
 
       {unsafe && <p role="status" data-testid="read-only-reason" className="mx-6 mt-2 px-3 py-2 text-sm" style={{ border: "1px solid var(--border-strong, currentColor)", borderRadius: "var(--radius-md)" }}>
         <b>Read-only.</b> This page has {unsafe}. Pages are saved here as Markdown, which can’t hold that, so editing is off and nothing is lost.

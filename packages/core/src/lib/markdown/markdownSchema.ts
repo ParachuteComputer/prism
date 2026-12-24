@@ -38,13 +38,15 @@ const KeptBlock = Node.create({
   renderHTML: ({ node, HTMLAttributes }) => ["div", { ...HTMLAttributes, "data-type": "kept", title: TITLE }, ["pre", String(node.attrs.source)]],
 });
 
+/** Key caps, raised and lowered text. */
+export const KEYS = /^<(kbd|sup|sub)>([^<]*)<\/\1>$/;
 /** The same inside a sentence. Raised, lowered and key-cap text looks like what it is. */
 const KeptInline = Node.create({
   name: "keptInline", group: "inline", inline: true, atom: true, selectable: true,
   addAttributes: () => source,
   parseHTML: () => [{ tag: 'span[data-type="kept"]', priority: 60 }],
   renderHTML: ({ node, HTMLAttributes }) => {
-    const m = /^<(kbd|sup|sub)>([^<]*)<\/\1>$/.exec(String(node.attrs.source));
+    const m = KEYS.exec(String(node.attrs.source));
     return ["span", { ...HTMLAttributes, "data-type": "kept", title: TITLE }, m ? [m[1]!, m[2]!] : String(node.attrs.source)];
   },
   renderText: ({ node }) => String(node.attrs.source),

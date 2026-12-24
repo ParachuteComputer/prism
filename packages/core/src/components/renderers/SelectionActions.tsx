@@ -37,7 +37,7 @@ export function normalizeLink(raw: string): string | null {
  * opens the inline link field; ⌘⇧H re-applies the last highlight colour. Formatting is hidden when the user
  * cannot edit; Ask agent and Comment follow their own capabilities.
  */
-export function SelectionActions({ editor, allowFormatting, onComment, onSuggest }: { editor: Editor; allowFormatting: boolean; onComment?: () => void; /** Suggest-only people: open the suggestion composer (NP-CO-12). */ onSuggest?: () => void }) {
+export function SelectionActions({ editor, allowFormatting, onComment, onSuggest, canSuggest }: { editor: Editor; allowFormatting: boolean; onComment?: () => void; /** Suggest-only people: open the suggestion composer (NP-CO-12). */ onSuggest?: () => void; /** Asked again for every selection. */ canSuggest?: (editor: Editor) => boolean }) {
   const action = useSelectionAsk(editor);
   useSelectionAskShortcut(editor, action.ask, action.hasClient);
   const [menu, setMenu] = useState<null | "turn" | "color" | "agent">(null);
@@ -232,7 +232,7 @@ export function SelectionActions({ editor, allowFormatting, onComment, onSuggest
     </span>}
     {decorate && canMention && <button type="button" aria-label="Mention a person, page or date" title="Mention (@)"
       onMouseDown={(e) => e.preventDefault()} onClick={mention}><AtSign size={14} aria-hidden="true" /></button>}
-    {onSuggest && <button type="button" aria-label="Suggest an edit to the selection" title="Suggest edit" onMouseDown={(e) => e.preventDefault()} onClick={onSuggest}>
+    {onSuggest && (canSuggest?.(editor) ?? true) && <button type="button" aria-label="Suggest an edit to the selection" title="Suggest edit" onMouseDown={(e) => e.preventDefault()} onClick={onSuggest}>
       <PenLine size={14} aria-hidden="true" /> Suggest edit
     </button>}
     {onComment && <>

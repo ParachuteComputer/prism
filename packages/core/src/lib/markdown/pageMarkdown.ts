@@ -19,7 +19,7 @@ import TurndownService from "turndown";
 import { collabExtensions } from "../../editor/collabSchema";
 import { embedFor } from "../media/embeds";
 import { merge3, resolveMerge } from "../sync/merge3";
-import { markdownExtensions, withBoldCode } from "./markdownSchema";
+import { KEYS, markdownExtensions, withBoldCode } from "./markdownSchema";
 import { boxed as inBoxes, calloutHead, keptBlock, lexer, parse, render, toPrism } from "./portable";
 
 type Json = { type?: string; attrs?: Record<string, unknown>; marks?: Json[]; content?: Json[]; text?: string };
@@ -35,6 +35,7 @@ export const reopened = (html: string): string => {
   return body.innerHTML;
 };
 
+const escaped = (text: string): string => { const p = document.createElement("p"); p.textContent = text; return p.innerHTML; };
 const lf = (text: string): string => text.replace(/\r\n?/g, "\n");
 // ── reading ─────────────────────────────────────────────────────────────────
 
@@ -100,9 +101,22 @@ export function readPage(body: string): string {
   if (!text.trim()) return "";
   if (!isHtmlPage(text)) return entries(text).map((e) => e.html).join("");
   return Array.from(parse(text).childNodes).map((n) => {
-    const html = n.nodeType === Node.COMMENT_NODE ? `<!--${n.textContent}-->` : n instanceof Element ? n.outerHTML : n.textContent!, open = toPrism(html);
+    const html = n.nodeType === Node.COMMENT_NODE ? `<!--${n.textContent}-->` : n instanceof Element ? n.outerHTML : escaped(n.textContent!), open = toPrism(html);
     return !html.trim() || (n.nodeType !== Node.COMMENT_NODE && fits(open)) ? open : keptBlock(html);
   }).join("");
+}
+
+/** A stored page to look at (or to open): a locked part shows its source; raised, lowered and key-cap text looks like what it is. */
+export function showPage(body: string): string {
+  const page = parse(readPage(body));
+  page.querySelectorAll<HTMLElement>('[data-type="kept"]').forEach((k) => {
+    const source = k.dataset.source ?? "", tag = KEYS.exec(source);
+    if (/^<!--/.test(source)) k.replaceChildren();
+    else if (tag) k.innerHTML = source;
+    else if (k.nodeName === "DIV") k.innerHTML = `<pre>${escaped(source)}</pre>`;
+    else k.textContent = source;
+  });
+  return page.innerHTML;
 }
 
 // ── comparing ───────────────────────────────────────────────────────────────
@@ -142,7 +156,7 @@ function shape(html: string, exact = false): string {
 
 const el = (n: unknown) => n as HTMLElement;
 /** One line, so that Markdown reads it as one HTML block whatever is inside. */
-const oneLine = (node: HTMLElement): string => node.outerHTML.replace(/\n/g, "&#10;");
+const oneLine = (node: HTMLElement): string => node.outerHTML.replace(/\n/g, "&#10;").replace(/ data-again=""/g, "");
 const elements = (n: Element) => Array.from(n.children) as HTMLElement[];
 const only = (n: HTMLElement, ...names: string[]) => Array.from(n.attributes).every((a) => names.includes(a.name));
 /** An address that needs no `<>` around it. */
@@ -196,7 +210,7 @@ function converter(bullet: "-" | "*", style: Style): TurndownService {
       return only(n, "src", "alt", "title") ? null : `\n\n${oneLine(n)}\n\n`;
     }
     if (n.nodeName !== "DIV") return null;
-    if (d.type === "kept") return `\n\n${d.source}\n\n`;
+    if (d.type === "kept" && !("again" in d)) return `\n\n${d.source}\n\n`;
     if (d.type === "toc") return "\n\n[TOC]\n\n";
     if (d.type === "columns") return boxed('<div class="columns">', elements(n).map((c) => boxed(`<div class="column"${c.dataset.colWidth ? ` style="flex-grow: ${c.dataset.colWidth}"` : ""}>`, inside(c), "</div>").trim()).join("\n\n"), "</div>");
     if (d.type === "embed" && !d.height && embedFor(d.url!) && PLAIN_URL.test(d.url!)) return `\n\n![](${d.url})\n\n`;
@@ -358,13 +372,23 @@ function carry(base: string, mine: string, was: string, by: RegExp | string = "\
 /** The blocks of a page; an empty paragraph is only where somebody may type next. */
 const blocksOf = (html: string) => elements(parse(html)).filter((e) => e.nodeName !== "P" || e.childNodes.length);
 
+/** Front matter is front matter only at the very top: it goes back there, and a second one is kept as HTML. */
+function settingsFirst(html: string): string {
+  if (!html.includes('data-source="---')) return html;
+  const page = parse(html), [first, ...more] = elements(page).filter((e) => e.dataset.type === "kept" && /^---\n/.test(e.dataset.source!));
+  if (first) page.prepend(first);
+  for (const e of more) e.dataset.again = "";
+  return page.innerHTML;
+}
+
 /**
  * The page to store. `stored` is the text the editor opened. A block that is still the same keeps
  * its exact text, and in one that changed the lines around the change do: a save never restyles
  * somebody else's words (which would also make every later merge clash). Lines that show nowhere,
  * such as `[name]: address`, stay where they are.
  */
-export function writePage(html: string, stored: string): string {
+export function writePage(edited: string, stored: string): string {
+  const html = settingsFirst(edited);
   const source = lf(stored), strict = linksIn(source);
   if (!source.trim() || isHtmlPage(source)) return writeFresh(html, strict);
   const old = entries(source).map((e) => ({ ...e, blocks: blocksOf(reopened(e.html)) })), now = blocksOf(html);
@@ -410,7 +434,12 @@ export function writePage(html: string, stored: string): string {
     const text = parts.map((p, k) => (p === last || (own(p) && own(parts[k + 1]) && parts[k + 1]!.at === p.at! + 1) ? p.text : `${p.text.replace(/\n+$/, "")}\n\n`)).join("");
     return last?.text === old[old.length - 1]!.raw || !text.trim() ? text : text.trimEnd() + (/\n+$/.exec(source)?.[0] ?? "\n");
   };
-  const want = shape(html), out = [false, true].map(page).find((text) => shape(readPage(text)) === want) ?? writeFresh(html, strict);
+  /** Written anew, with the lines that show nowhere at the end. */
+  const withHidden = (): string => {
+    const fresh = writeFresh(html, strict), all = [fresh.trimEnd(), ...old.filter((e) => !e.blocks.length && e.raw.trim()).map((e) => e.raw.trim())].join("\n\n") + "\n";
+    return shape(readPage(all)) === want ? all : fresh;
+  };
+  const want = shape(html), out = [false, true].map(page).find((text) => shape(readPage(text)) === want) ?? withHidden();
   return /\r\n/.test(stored) && !/(^|[^\r])\n/.test(stored) ? out.replace(/\n/g, "\r\n") : out;
 }
 

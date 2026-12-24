@@ -8,7 +8,7 @@ const EMPTY: Record<string, unknown> = { get_service_status: [], github_sync_sta
 
 export async function invoke<T = unknown>(cmd: string, a: Record<string, unknown> = {}): Promise<T> {
   const answer = async (): Promise<unknown> => {
-    if (cmd === "markdown_to_html") return (await pages()).readPage(String(a.markdown ?? ""));
+    if (cmd === "markdown_to_html") return (await pages()).showPage(String(a.markdown ?? ""));
     if (cmd === "html_to_markdown") return (await pages()).writePage(String(a.html ?? ""), "").trimEnd();
     if (cmd === "vault_get_paths") return (await client.listTree()).flatMap((n) => n.path ?? []);
     if (cmd === "vault_update_note") return client.updateNote(String(a.id), a as UpdateNoteParams);

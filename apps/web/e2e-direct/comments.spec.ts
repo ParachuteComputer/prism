@@ -89,6 +89,30 @@ test("a suggested edit: the page stays as it is until somebody accepts; words th
   expect((await api.stored(rec.id)).body).not.toContain("kale");
 });
 
+const suggest = (page: string, exact: string, replacement: string, prefix = "", suffix = "") => api.call("POST", "/records", { body: "", tags: ["prism-comment"], fields: { page, status: "open", replacement, anchor: { type: "TextQuoteSelector", exact, prefix, suffix } }, links: [{ target: page, relationship: "comment-on" }] });
+test("accepting changes the words and nothing beside them: over a line end, in a list somebody else edits, next to a chip, and not without a connection", async () => {
+  const body = "One long **line** that\nwas wrapped by hand.\n\n- peas\n- beans\n\nPress <kbd>Ctrl</kbd> now.\n";
+  const rec = await api.make("Talk/Exact", body); await ana.open(rec.id);
+  await suggest(rec.id, "line that\nwas wrapped", "line that\nwas folded", "One long ", " by hand."); await suggest(rec.id, "beans", "kale", "peas\n");
+  await suggest(rec.id, "Press \ufffc now", "Press \ufffc later");
+  await expect(marked(ana).first()).toBeVisible({ timeout: 20_000 }); await ana.page.getByRole("button", { name: "Comments (3 open)" }).click();
+  const card = (words: string) => ana.page.locator("aside[aria-label=Comments] [data-comment-id]", { hasText: words }), accept = (words: string) => card(words).getByRole("button", { name: "Accept" }).click();
+  const list = ana.editor.locator("ul [data-thread]"); await expect(list).toHaveText("beans");
+  await api.write(await api.stored(rec.id), body.replace("- peas", "- sweet peas")); await expect(ana.editor).toContainText("sweet peas", { timeout: 20_000 }); await expect(list).toHaveText("beans");
+  await ana.offline(true); await accept("kale"); await expect(card("kale").getByRole("alert")).toContainText("No connection"); await expect(ana.editor).not.toContainText("kale");
+  await ana.offline(false); await accept("kale"); await expect(card("kale")).toHaveCount(0);
+  await accept("folded"); await expect(card("folded")).toHaveCount(0); await accept("later");
+  const want = body.replace("- peas\n- beans", "- sweet peas\n- kale").replace("wrapped", "folded").replace("now.", "later.");
+  await until("all three stored", async () => (await api.stored(rec.id)).body === want);
+  await until("all accepted", async () => (await about(rec.id)).every((r) => r.fields.status === "accepted"));
+  // A chip or a locked part can't be typed anew, so no edit is offered over one; and a comment is no related page.
+  await ana.editor.locator("p", { hasText: "Press" }).evaluate((el) => { (el.closest(".prose-editor") as HTMLElement).focus(); getSelection()!.selectAllChildren(el); });
+  const bar = ana.page.locator(".document-selection-actions"); await expect(bar.getByRole("button", { name: "Comment on selection" })).toBeVisible();
+  await expect(bar.getByRole("button", { name: "Suggest an edit to the selection" })).toHaveCount(0);
+  await pick(ana, "One long", "long"); await expect(bar.getByRole("button", { name: "Suggest an edit to the selection" })).toBeVisible();
+  expect(await ana.page.evaluate((id) => (window as never as { prismClient: import("@prism/core/shell").VaultClient }).prismClient.getLinks(id), rec.id)).toEqual([]);
+});
+
 test("comments are no pages: not in the tree, lists, search or tags; and a page deleted for good takes them along", async () => {
   const rec = await api.make("Talk/Gone", "Dig here.\n");
   await api.call("POST", "/records", { body: "Zebrawood note.", tags: ["prism-comment"], fields: { page: rec.id } });

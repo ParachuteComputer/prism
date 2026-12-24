@@ -67,6 +67,24 @@ test("what shows nowhere on the page survives an edit beside it", async () => {
   expect(await edited("Peas first.\n\n[f]: https://example.org/fence\n", "Peas first.", "Peas last.")).toBe("Peas last.\n\n[f]: https://example.org/fence\n");
   expect(await edited("* One\r\n* Two\r\n\r\nLast.\r\n", "Last", "End")).toBe("* One\r\n* Two\r\n\r\nEnd.\r\n");
 });
+test("front matter goes back to the top, whatever is put above it, and a second one is kept", async () => {
+  const body = "---\ntitle: Beds\n---\n\n# Beds\n\nPeas and *beans*.\n\n[f]: https://example.org/fence\n";
+  const [moved, twice] = await page.evaluate((body) => {
+    const { readPage, writePage, reopened } = (window as never as { codec: Codec }).codec, html = reopened(readPage(body)), box = /<div[^>]*data-type="kept".*?<\/div>/s.exec(html)![0];
+    return [writePage(`<p>New.</p>${html}`, body), writePage(html + box, body)];
+  }, body);
+  expect(moved).toBe(body.replace("# Beds", "New.\n\n# Beds"));
+  expect(twice!.startsWith(body.trimEnd().split("\n\n[f]")[0]!)).toBe(true); expect(twice).toContain("[f]: https://example.org/fence"); expect(twice).not.toContain("data-again");
+  expect((await trip(twice!)).parts).toEqual(["front matter", "front matter"]);
+});
+test("an HTML page: words that look like tags stay words", async () => {
+  const t = await trip("<div>Intro</div>\nUse &lt;b&gt; for bold");
+  expect(t.html).toContain("Use &lt;b&gt; for bold"); expect((await trip(t.fresh)).html).toContain("Use &lt;b&gt; for bold");
+});
+test("a page shown or exported has what stands locked in it", async () => {
+  const html = await page.evaluate(() => (window as never as { codec: Codec }).codec.showPage("<!-- quiet -->\n\nPress <kbd>Ctrl</kbd> for $\\alpha + 1$.\n\n$$\na < b\n$$\n"));
+  expect(html).toMatch(/Press <span[^>]*><kbd>Ctrl<\/kbd><\/span> for <span[^>]*>\$\\alpha \+ 1\$<\/span>/); expect(html).toContain("<pre>$$\na &lt; b\n$$</pre>"); expect(html).not.toContain(">&lt;!-- quiet");
+});
 test("this repository's own Markdown files open for editing, and an edit moves nothing else", async () => {
   test.setTimeout(240_000);
   const root = `${web}../../`, files = [...readdirSync(root), ...(readdirSync(`${root}docs`, { recursive: true }) as string[]).map((f) => `docs/${f}`)].filter((f) => f.endsWith(".md") && !/^BRIEF|LICENSE/.test(f));
