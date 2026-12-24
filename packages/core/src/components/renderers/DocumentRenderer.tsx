@@ -72,12 +72,19 @@ import { PropertyBar } from "../database/PropertyBar";
 import { reviewMode } from "../../lib/governance/review";
 import { ReviewBanner } from "./ReviewBanner";
 import "./editor-blocks.css";
+import { readPage, unsafePage, writePage } from "../../lib/markdown/pageMarkdown";
+import { putPage } from "../../lib/tiptap/putPage";
 import { useRemoteUpdateHost, REMOTE_UPDATED, REMOTE_DRAFT_KEPT } from "../layout/RemoteUpdate";
 
 import { formatTime as fmtTime } from "../../lib/datetime/format";
 const withoutTrailingEmptyParagraphs = (html: string): string => html.replace(/(?:<p><\/p>)+$/, "");
 
-export default function DocumentRenderer({ note, onMetadataChange, readOnly }: RendererProps) {
+export default function DocumentRenderer({ note, onMetadataChange, readOnly: hostReadOnly }: RendererProps) {
+  const vaultClient = useVaultClient();
+  // A host that stores Markdown: a page Markdown can't hold is shown, never edited, so nothing in it is lost.
+  const markdown = vaultClient.pageFormat === "markdown";
+  const [unsafe] = useState(() => (markdown ? unsafePage(note.content ?? "") : null));
+  const readOnly = hostReadOnly || !!unsafe;
   // ── P4 governed-editing gate (WEB, NON-OWNER ONLY) ────────────────────────
   // `reviewMode` reads the gateway's `_caps` annotation, which the Prism Server
   // adds ONLY for a non-owner actor. The desktop shell reads the vault directly
@@ -130,7 +137,6 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
     return () => registerDocFont(null, null);
   }, [contentFont, changeFont, registerDocFont]);
 
-  const vaultClient = useVaultClient();
   // Page cover (NP-PG-02): metadata `cover` + `coverY`, optimistic locally.
   const [cover, setCover] = useState<Cover | null>(() => parseCover(note.metadata));
   useEffect(() => { setCover(parseCover(note.metadata)); }, [note.id, note.metadata?.cover, note.metadata?.coverY]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -228,6 +234,9 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
   ], [handleWikilinkNavigate, upload, uploadFile, unfurl, readOnly, governed, childPages]);
   const [initialHtml, setInitialHtml] = useState<string | null>(null);
   const contentRef = useRef<string>(note.content);
+  /** Markdown host: the stored text this editor is built on, and whether contentRef is the editor's HTML yet. */
+  const sourceRef = useRef(note.content ?? "");
+  const editedRef = useRef(false);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   // Convert markdown → HTML on load
@@ -238,6 +247,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
         setInitialHtml("");
         return;
       }
+      if (markdown) { setInitialHtml(readPage(note.content)); return; }
       // If content looks like HTML already, use directly
       if (note.content.trim().startsWith("<")) {
         setInitialHtml(note.content);
@@ -283,13 +293,23 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
     lastKnownContent.current = note.content;
   }, [note.content, note.id, claimReview]);
 
-  const getContent = useCallback(() => contentRef.current, []);
+  const getContent = useCallback(() => (markdown && editedRef.current ? writePage(contentRef.current, sourceRef.current) : contentRef.current), [markdown]);
   const onSaved = useCallback((content: string) => {
     lastUserSavedContent.current = content;
+    sourceRef.current = content;
   }, []);
+  const apply = useCallback((body: string): boolean => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || unsafe || unsafePage(body)) return false;
+    putPage(ed, readPage(body));
+    sourceRef.current = contentRef.current = body;
+    editedRef.current = false;
+    pristineHtml.current.set(ed, withoutTrailingEmptyParagraphs(ed.getHTML()));
+    return true;
+  }, [unsafe]);
   // The editor keeps its OWN base revision (the note it mounted from); in propose /
   // read-only mode nothing is written, but a local change is still a draft (C1).
-  const { isSaving, lastSaved, saveError, scheduleSave: rawScheduleSave, saveNow: rawSaveNow, touch } = useAutoSave(note.id, getContent, 2000, onSaved, { base: note.updatedAt, content: note.content, noWrite: !!(readOnly || governed) });
+  const { isSaving, lastSaved, saveError, scheduleSave: rawScheduleSave, saveNow: rawSaveNow, touch } = useAutoSave(note.id, getContent, 2000, onSaved, { base: note.updatedAt, content: note.content, noWrite: !!(readOnly || governed), apply: markdown ? apply : undefined });
   // Read-only surfaces (published Wiki / anonymous): never write back. Wrapping
   // the autosave triggers keeps every downstream call site unchanged while
   // guaranteeing no vault mutation when readOnly is set.
@@ -338,6 +358,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
         pristineHtml.current.set(editor, null); // edited: every change from here on is saved
       }
       contentRef.current = html;
+      editedRef.current = true;
       scheduleSave();
     },
   }, [initialHtml]); // Re-create editor when initialHtml changes
@@ -488,6 +509,10 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly }: R
         {!notEditable && <EditorToolbarCommands editor={editor} />}
       </FormattingBar>}
       {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} />} />}
+
+      {unsafe && <p role="status" data-testid="read-only-reason" className="mx-6 mt-2 px-3 py-2 text-sm" style={{ border: "1px solid var(--border-strong, currentColor)", borderRadius: "var(--radius-md)" }}>
+        Read-only here. This page has {unsafe}, and saving it as Markdown would lose that.
+      </p>}
 
       {/* Governed note (web, non-owner): the propose-for-review affordance, plus
           the per-note history. Never rendered when `_caps` is absent. */}

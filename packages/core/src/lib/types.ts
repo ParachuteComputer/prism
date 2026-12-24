@@ -262,6 +262,9 @@ export interface UpdateNoteParams {
    *  backend as the optimistic-concurrency precondition (vault 0.4.0+). When
    *  omitted the backend falls back to `force:true`. */
   ifUpdatedAt?: string;
+  /** The stored text `content` was built on: what a host that merges (`VaultClient.pageFormat`)
+   *  compares both sides with. Never sent as page content. */
+  baseContent?: string;
 }
 
 // Tab state for the UI

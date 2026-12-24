@@ -35,6 +35,10 @@ interface PendingSaveHandle {
   baseContent: () => string | null;
   /** The same content now has a newer revision (a metadata / path / tag write): build on that one. */
   rebase: (updatedAt: string) => void;
+  /** Put a newer version into the open editor where it stands; false = it can't (absent: never). */
+  apply?: (content: string) => boolean;
+  /** `content` at `updatedAt` is now what this editor shows and is built on. */
+  adopted: (content: string, updatedAt: string | null | undefined) => void;
 }
 export type EditorSaveState = "clean" | "dirty" | "draft" | "parked" | "failed";
 const pendingSaves = new Map<string, Set<PendingSaveHandle>>();
@@ -42,6 +46,12 @@ const pendingSaves = new Map<string, Set<PendingSaveHandle>>();
 /** Save any debounced-but-unsent edits to `noteId` now. */
 export async function flushPendingSaves(noteId: string): Promise<void> {
   await Promise.all([...(pendingSaves.get(noteId) ?? [])].map((h) => h.flush()));
+}
+
+/** The same for every open editor (before signing out). A clash is on the device by then; anything else that failed is thrown. */
+export async function flushAllPendingSaves(): Promise<void> {
+  const ends = await Promise.allSettled([...pendingSaves.keys()].map(flushPendingSaves));
+  for (const end of ends) if (end.status === "rejected" && !(end.reason instanceof VaultRequestError && end.reason.status === 409)) throw end.reason;
 }
 
 /** Drop any unsent edits to `noteId` (after flushing — see above). */
@@ -92,6 +102,17 @@ export function remoteAdoption(noteId: string, remote: { content: string; update
   return "clean";
 }
 
+/** Show a newer version inside the open editors, keeping the caret: only while every one of them is clean. */
+export function applyInPlace(noteId: string, content: string, updatedAt: string | null | undefined): boolean {
+  const handles = [...(pendingSaves.get(noteId) ?? [])];
+  if (!handles.length || handles.some((h) => h.state() !== "clean" || !h.apply)) return false;
+  for (const h of handles) {
+    if (!h.apply!(content)) return false;
+    h.adopted(content, updatedAt);
+  }
+  return true;
+}
+
 /** The save state of the editors mounted for a note ("clean" when there are none). */
 export function editorSaveState(noteId: string): EditorSaveState {
   const states = [...(pendingSaves.get(noteId) ?? [])].map((h) => h.state());
@@ -108,6 +129,8 @@ export interface AutoSaveOptions {
   content?: string | null;
   /** This editor never writes (propose mode, read-only draft). Local changes still count as a draft. */
   noWrite?: boolean;
+  /** See {@link applyInPlace}. */
+  apply?: (content: string) => boolean;
 }
 
 export function useAutoSave(
@@ -126,7 +149,8 @@ export function useAutoSave(
   savedCallback.current = onSaved;
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastContentRef = useRef<string>("");
+  // A Markdown page can be emptied to "", so there the loaded text is what "nothing to save" means.
+  const lastContentRef = useRef<string>((client.pageFormat && options?.content) || "");
   const pendingRef = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const wroteRef = useRef(false);
@@ -139,6 +163,8 @@ export function useAutoSave(
   const touchedRef = useRef(false);
   const noWriteRef = useRef(!!options?.noWrite);
   noWriteRef.current = !!options?.noWrite;
+  const applyRef = useRef(options?.apply);
+  applyRef.current = options?.apply;
   /** Parked for conflict review (as opposed to simply failed). */
   const parkedRef = useRef(false);
   /** A save failed, or the draft was parked for review: remote content must not replace what is on screen. */
@@ -154,7 +180,8 @@ export function useAutoSave(
       if (!pendingRef.current) return;
     }
     const content = getContent();
-    if (content === lastContentRef.current) { pendingRef.current = false; markDirty(syncKey, false); return; }
+    // Typed and taken back: nothing to save. Where a dirty page gets no notice (Markdown), it must count as clean again.
+    if (content === lastContentRef.current) { pendingRef.current = false; if (client.pageFormat && !parkedRef.current) touchedRef.current = false; markDirty(syncKey, false); return; }
     pendingRef.current = false;
     setIsSaving(true);
     setSaveError(null);
@@ -168,15 +195,17 @@ export function useAutoSave(
         const saved = await sendWithRebase({
           base: () => baseRef.current,
           setBase: (base) => { baseRef.current = { ...baseRef.current, base }; },
-          send: (base) => mutateAsync({ id: noteId, content, expectedScope: sourceScope, ...(base ? { ifUpdatedAt: base } : {}) }),
+          send: (base) => mutateAsync({ id: noteId, content, expectedScope: sourceScope, ...(base ? { ifUpdatedAt: base } : {}), ...(client.pageFormat && baseRef.current.content !== null ? { baseContent: baseRef.current.content } : {}) }),
           reread: () => client.getNote(noteId, { fresh: true }),
           isConflict: (error) => error instanceof VaultRequestError && error.status === 409,
         });
         // A confirmed write moves the base to the revision it produced. A write that
         // was only QUEUED (offline / behind other queued rows) has no revision yet:
         // the base stays, and the host maps it once its own delivery is confirmed.
-        const result = saved as (Note & { _queued?: boolean }) | undefined;
-        if (result && !result._queued && typeof result.updatedAt === "string" && result.updatedAt) baseRef.current = { id: noteId, base: result.updatedAt, content };
+        const result = saved as (Note & { _queued?: boolean; _merged?: boolean }) | undefined;
+        // Saved together with somebody else's edit: the editor still shows only its own text, so
+        // it stays on its old base until the merged page has been put into it (`applyInPlace`).
+        if (result && !result._queued && !result._merged && !result._queued && typeof result.updatedAt === "string" && result.updatedAt) baseRef.current = { id: noteId, base: result.updatedAt, content };
         else baseRef.current = { ...baseRef.current, content };
         lastContentRef.current = content;
         wroteRef.current = true;
@@ -269,6 +298,8 @@ export function useAutoSave(
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
       rebase: (updatedAt) => { baseRef.current = { ...baseRef.current, base: updatedAt }; },
+      ...(applyRef.current ? { apply: (body: string) => applyRef.current!(body) } : {}),
+      adopted: (body, updatedAt) => { baseRef.current = { id: noteId, base: updatedAt ?? baseRef.current.base, content: body }; lastContentRef.current = body; },
     };
     const set = pendingSaves.get(noteId) ?? new Set<PendingSaveHandle>();
     set.add(handle);

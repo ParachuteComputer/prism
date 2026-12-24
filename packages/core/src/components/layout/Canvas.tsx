@@ -2,7 +2,7 @@ import { isAccessUnavailable } from "../../data/VaultClient";
 import { noteLinkTitle } from "../../lib/wikilinks";
 import { isVaultNoteId } from "../../lib/noteIdentity";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { editorSaveState, flushPendingSaves, remoteAdoption } from "../../app/hooks/useAutoSave";
+import { applyInPlace, editorSaveState, flushPendingSaves, remoteAdoption } from "../../app/hooks/useAutoSave";
 import { RemoteUpdateBar, RemoteUpdateContext, type RemoteUpdateHost } from "./RemoteUpdate";
 import { Compass } from "lucide-react";
 import { useUIStore } from "../../app/stores/ui";
@@ -13,6 +13,7 @@ import { useCollabDocumentSeam } from "../../data/CollabDocumentContext";
 import { TagView } from "../navigation/TagView";
 import { TabBar } from "./TabBar";
 import { RendererBoundary } from "./RendererBoundary";
+import { useVaultClient } from "../../data/VaultClientContext";
 import { reviewMode } from "../../lib/governance/review";
 import { PageSkeleton } from "../ui/Skeleton";
 import type { Note } from "../../lib/types";
@@ -50,6 +51,7 @@ export function Canvas() {
     else if (note) useUIStore.getState().renameTab(parachuteNoteId, noteLinkTitle(note));
   }, [parachuteNoteId, accessUnavailable, note]);
   const { mutate: updateNote } = useUpdateNote();
+  const merges = useVaultClient().pageFormat === "markdown";
 
   // For virtual notes, construct a synthetic Note object
   const effectiveNote: Note | null = useMemo(() => {
@@ -240,9 +242,13 @@ export function Canvas() {
     if (shown.current.content === content) return;
     if (verdict === "none" || verdict === "stale") return; // no editor yet / not news
     if (verdict === "own") { shown.current = { key: plainKey, content }; setRemotePending(null); clearGhost(plainNote.id); return; }
+    // A Markdown host: the newer version goes into the open page around the caret, and unsaved
+    // typing needs no notice — its save merges, or asks.
+    if (verdict === "clean" && !composing.current && applyInPlace(plainNote.id, content, plainNote.updatedAt)) { shown.current = { key: plainKey, content }; setRemotePending(null); clearGhost(plainNote.id); return; }
+    if (merges && verdict === "dirty") return;
     if (verdict === "clean" && !interacting() && adopt(plainNote.id, content)) return;
     setRemotePending({ id: plainNote.id, content, updatedAt: plainNote.updatedAt ?? null, canAdopt: verdict !== "draft" });
-  }, [plainNote, plainKey, adopt, interacting]);
+  }, [plainNote, plainKey, adopt, interacting, merges]);
   const pendingHere = remotePending && plainNote && remotePending.id === plainNote.id ? remotePending : null;
   // A renderer with its own review surface (the document preview) shows the pending version there.
   useEffect(() => {

@@ -185,6 +185,9 @@ export interface UploadedAttachment {
 export interface VaultClient {
   /** Resolved audience identity for multi-request actions, never credentials. */
   scope?(): string;
+  /** "markdown": this host stores pages as Markdown and merges a refused save paragraph by
+   *  paragraph (lib/markdown/pageMarkdown.ts, lib/sync/merge3.ts). Absent = HTML, as before. */
+  pageFormat?: "markdown";
   /** Fresh, permission-filtered exact/alias/title resolution. No document bodies. */
   resolveWikilink?(target: string): Promise<{kind:"match"|"ambiguous"|"none";candidates:Array<{id:string;path:string|null;title:string}>}>;
   getThreadMessages?(noteId: string, before?: string): Promise<import("../lib/matrix/types").MessageBatch>;
