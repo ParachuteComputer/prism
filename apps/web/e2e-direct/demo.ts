@@ -5,12 +5,14 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { samplePage } from "./sample";
+import { blocksPage, remarks, samplePage } from "./sample";
 import { serveSite } from "./site";
 import { recordsApi, startParachute } from "./stack";
 
 const site = await serveSite(), stack = await startParachute(), api = recordsApi(stack);
 const page = await api.make("Garden/Plan", samplePage, { tags: ["computer.parachute/release-note"] });
+const blocks = await api.make("Garden/Allotment", blocksPage);
+for (const r of remarks(blocks.id)) await api.call("POST", "/records", r);
 await api.make("Garden/Noted", "# Noted\n\nA <span data-comment-id=\"c1\">commented</span> word.\n");
 const file = join(stack.work, "people.txt");
 writeFileSync(file, stack.people.map((p) => `${p.name}  ${p.password}\n`).join(""), { mode: 0o600 });

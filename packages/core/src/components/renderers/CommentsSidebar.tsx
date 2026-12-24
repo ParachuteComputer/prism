@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import type { Editor } from "@tiptap/react";
 import { MessageSquare, MessageSquarePlus, Check, Trash2, Pencil } from "lucide-react";
@@ -185,6 +185,19 @@ export function ThreadCard({
   const resolve = (value: boolean) => (actions ? void act(() => actions.resolve(thread.id, value)) : setResolved(ydoc!, thread.id, value, editor));
   const remove = () => (actions ? void act(() => actions.remove(thread.id)) : deleteThread(ydoc!, thread.id, editor));
   const mayDelete = !actions || (actions.canDelete?.(thread) ?? true);
+  /** What the words would become: under who suggested it, above the replies. */
+  const suggestion = thread.replacement !== undefined && (
+    <div data-testid="suggested-edit" style={{ marginBottom: 6 }}>
+      <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{thread.outcome === "accepted" ? "Accepted: " : thread.outcome === "declined" ? "Declined: " : ""}{thread.replacement ? "Replace with" : "Take these words out"}</div>
+      {thread.replacement && <ins style={{ fontSize: "var(--text-sm)", overflowWrap: "anywhere" }}>{thread.replacement}</ins>}
+      {!thread.resolved && canComment && (
+        <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+          {actions?.accept && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.accept!(thread))}>Accept</button>}
+          {actions?.decline && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.decline!(thread.id))}>Decline</button>}
+        </div>
+      )}
+    </div>
+  );
   const cardRef = useRef<HTMLDivElement>(null);
 
   // When the matching comment is clicked in the doc, bring this card into view.
@@ -222,27 +235,17 @@ export function ThreadCard({
           “{thread.quote}”
         </div>
       )}
-      {thread.replacement !== undefined && (
-        <div data-testid="suggested-edit" style={{ marginBottom: 6 }}>
-          <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{thread.outcome === "accepted" ? "Accepted: " : thread.outcome === "declined" ? "Declined: " : ""}{thread.replacement ? "Replace with" : "Take these words out"}</div>
-          {thread.replacement && <ins style={{ fontSize: "var(--text-sm)", overflowWrap: "anywhere" }}>{thread.replacement}</ins>}
-          {!thread.resolved && canComment && (
-            <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-              {actions?.accept && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.accept!(thread))}>Accept</button>}
-              {actions?.decline && <button type="button" className="prism-suggestion-choice" disabled={busy} onClick={() => void act(() => actions.decline!(thread.id))}>Decline</button>}
-            </div>
-          )}
-        </div>
-      )}
       {thread.comments.map((c, i) => (
+        <Fragment key={i}>
         <CommentRow
-          key={i}
           item={c as CommentItem & { editedAt?: number; agent?: boolean }}
           // Editing/deleting ONE comment is a raw Y.Doc write: not offered to command (suggest-only) users.
           own={!actions && canComment && c.author === user.name && !(c as { agent?: boolean }).agent}
           onSave={(text) => changeComment(ydoc!, thread.id, i, text, editor)}
           onDelete={() => changeComment(ydoc!, thread.id, i, null, editor)}
         />
+        {i === 0 && suggestion}
+        </Fragment>
       ))}
 
       {!thread.resolved && canComment && (

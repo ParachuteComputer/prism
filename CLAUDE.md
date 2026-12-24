@@ -39,6 +39,8 @@ Server** (`apps/server`, Hono + SQLite) is the single trust boundary.
 - **The full engineering reference** (architecture, security gateway, collab,
   conversion, databases, native shells, ingest, agents, governance), imported below:
   [`docs/engineering/reference.md`](docs/engineering/reference.md).
+- **Pages stored as Markdown** (the direct client): syntax table, locked boxes, comments as records:
+  [`docs/engineering/markdown-pages.md`](docs/engineering/markdown-pages.md).
 - Launch work: [`docs/distribution/LAUNCH-PLAN.md`](docs/distribution/LAUNCH-PLAN.md) (private repo only).
 - Setup: `docs/onboarding.md` and the `prism-setup*` skills in `.claude/skills/`.
 

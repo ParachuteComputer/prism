@@ -3,21 +3,17 @@
  * browser: a page that opens for editing comes back the same, one that wouldn't opens read-only.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { loadCodec, type Codec } from "./codec";
 import { foreign, locked, refused, samplePage, written } from "./sample";
 
-type Codec = typeof import("@prism/core/page-markdown");
 const web = fileURLToPath(new URL("..", import.meta.url));
 let page: Page;
 
 test.beforeAll(async ({ browser }) => {
-  const esbuild = createRequire(createRequire(`${web}package.json`).resolve("vite"))("esbuild") as { build(o: object): Promise<{ outputFiles: Array<{ text: string }> }> };
-  const built = await esbuild.build({ stdin: { contents: 'export * from "@prism/core/page-markdown"; export { acceptVaultFiles } from "../../packages/core/src/lib/media/attachments";', resolveDir: web }, bundle: true, format: "iife", globalName: "codec", write: false, platform: "browser", loader: { ".css": "empty" }, logLevel: "error" });
   page = await browser.newPage();
-  await page.addScriptTag({ content: built.outputFiles[0]!.text });
-  await page.evaluate(() => (window as never as { codec: { acceptVaultFiles(): void } }).codec.acceptVaultFiles()); // as the direct client does
+  await loadCodec(page);
 });
 
 /** What opening a page does, and what is stored when every block is written anew / when nobody touched it. */

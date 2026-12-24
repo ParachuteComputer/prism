@@ -17,6 +17,8 @@ This copy is a modified version of Prism, forked from https://github.com/omnihar
 without a Prism Server (`apps/web/src/direct`), and the changes in the shared code that client needed. The
 git history names each change and its date. The original copyright and licence above are unchanged, and
 the fork is under the same licence (`AGPL-3.0-only`).
+`packages/core/src/lib/comments/anchors.ts` comes from Parachute's own `packages/doc-schema`
+(https://github.com/ParachuteComputer), under the same licence.
 
 ## In plain words (not a substitute for the licence)
 

@@ -100,3 +100,15 @@ export const samplePage = [
   row(["| Bed | Crop | Sown |", "|---|---|---|", "| 1 | Peas | March |", "| 2 | Beans | April |"]),
   "```js\nconst beds = 2;\n```\n", "> [!TIP]\n> Water **early**.\n", "Ask about the gate.\n",
 ].join("\n");
+/** A page with the blocks Markdown has no words for, and one part the editor has no block for. */
+export const blocksPage = [
+  "> [!TIP] Water early\n> Before nine, see [[Garden/Plan]].\n",
+  "<div class=\"columns\">\n\n<div class=\"column\">\n\n## Sow\n\n- [x] Peas\n- [ ] Beans\n\n</div>\n\n<div class=\"column\">\n\n## Buy\n\nTwine and ==six pegs==.\n\n</div>\n\n</div>\n",
+  "<details>\n<summary>What failed last year</summary>\n\nKale, to the slugs.\n\n</details>\n",
+  "The gate sticks in wet weather.\n", "$$\narea = 4 \\times 2.5\n$$\n",
+].join("\n");
+/** Beside it: a remark and a suggested edit, each its own record. */
+export const remarks = (page: string) => [
+  { body: "Oil the hinge first?", tags: ["prism-comment"], fields: { page, status: "open", anchor: { type: "TextQuoteSelector", exact: "gate sticks", prefix: "The ", suffix: " in wet weather." } } },
+  { body: "", tags: ["prism-comment"], fields: { page, status: "open", replacement: "eight pegs", anchor: { type: "TextQuoteSelector", exact: "six pegs", prefix: "Twine and ", suffix: "." } } },
+];

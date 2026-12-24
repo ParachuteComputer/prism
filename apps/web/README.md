@@ -12,6 +12,8 @@ PARACHUTE_CORE=<parachute-core checkout, 0.9.1+, `bun install` done> \
 ```
 
 `npm run demo:direct -w @prism/web` starts the same throwaway vault for you to try by hand.
+`npm run dogfood:direct -w @prism/web -- <folder> --from <export.tar>` does it on a copy of a real vault and counts what
+opens for editing; how to get the export and share it on your tailnet is at the top of `e2e-direct/dogfood.ts`.
 `BUN=<path>` and `CHROMIUM=<path>` choose the programs; `VITE_PRISM_SOURCE_URL` at build time is the
 "Source code" link (AGPL §13: name yours if you serve a changed copy).
 
@@ -21,10 +23,11 @@ PARACHUTE_CORE=<parachute-core checkout, 0.9.1+, `bun install` done> \
 | `DirectVaultClient.ts`, `records.ts` | the shared `VaultClient` over `/api/records` |
 | `pages.ts` | history and restore, move, duplicate, Trash, files |
 | `saves.ts`, `SavesPanel.tsx` | offline edits, paragraph merge, "Needs review", access that ended |
+| `comments.ts` | comments and suggested edits as records beside the page |
 | `live.ts` | the vault's live socket |
 
 - **Trash is a tag** (`prism-trashed`), as in Prism with a server: Parachute's own delete removes a page's files at once.
-- **Pages are Markdown.** What Markdown can't hold opens read-only with the reason (`unsafePage` in `packages/core/src/lib/markdown/pageMarkdown.ts`).
+- **Pages are Markdown**, in the forms other programs know. What the editor has no block for stands in a locked box; only a page with the live editor's comment or suggestion marks in its text opens read-only. The table and the reasons: [`docs/engineering/markdown-pages.md`](../../docs/engineering/markdown-pages.md).
 - **What needs a Prism Server is left out**, not disabled: shared screens ask `hasPrismServer()` (`packages/core/src/lib/host/prismServer.ts`).
 
 ## The web app with a Prism Server

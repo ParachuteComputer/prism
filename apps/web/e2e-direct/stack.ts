@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const freePort = () => new Promise<number>((ok, no) => { const s = createServer(); s.on("error", no); s.listen(0, "127.0.0.1", () => { const { port } = s.address() as AddressInfo; s.close(() => ok(port)); }); });
+export const freePort = () => new Promise<number>((ok, no) => { const s = createServer(); s.on("error", no); s.listen(0, "127.0.0.1", () => { const { port } = s.address() as AddressInfo; s.close(() => ok(port)); }); });
 export const portOpen = (port: number) => new Promise<boolean>((ok) => { const c = connect(port, "127.0.0.1"); c.on("connect", () => { c.destroy(); ok(true); }); c.on("error", () => ok(false)); });
 
 export interface Person { name: string; password: string }
@@ -20,10 +20,18 @@ export interface Stack { work: string; hub: string; vaultOrigin: string; vault: 
 /** A record as the vault answers it. */
 export interface Rec { id: string; path: string; body: string; fields: Record<string, unknown>; tags: string[]; types: string[]; updatedAt: string; lastUpdatedBy?: string }
 
-function coreDir(): string {
+export function coreDir(): string {
   const dir = process.env.PARACHUTE_CORE;
   if (!dir || !existsSync(join(dir, "packages/cli/bin/parachute"))) throw new Error("Set PARACHUTE_CORE to a parachute-core checkout (0.9.1 or newer) where `bun install` has run.");
   return dir;
+}
+
+/** Core's own command, in a home of its own and a clean environment that names nothing on this machine. */
+export function program(core: string, ph: string, home: string, hub: string) {
+  const bun = realpathSync(process.env.BUN ?? execFileSync("bash", ["-lc", "command -v bun"]).toString().trim());
+  const env = { PATH: `${dirname(bun)}:/usr/bin:/bin`, HOME: home, PARACHUTE_HOME: ph, PARACHUTE_HUB_ORIGIN: hub, PARACHUTE_OFFLINE: "1", TMPDIR: dirname(ph) };
+  const bin = join(core, "packages/cli/bin/parachute");
+  return { env, bin, cli: (...args: string[]) => execFileSync(bin, args, { env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).toString() };
 }
 
 export async function startParachute(again = true): Promise<Stack> {
@@ -32,10 +40,7 @@ export async function startParachute(again = true): Promise<Stack> {
   mkdirSync(home); mkdirSync(ph);
   const ports = [await freePort(), await freePort()] as const;
   const hub = `http://127.0.0.1:${ports[0]}`, vaultOrigin = `http://127.0.0.1:${ports[1]}`;
-  const bun = realpathSync(process.env.BUN ?? execFileSync("bash", ["-lc", "command -v bun"]).toString().trim());
-  const env = { PATH: `${dirname(bun)}:/usr/bin:/bin`, HOME: home, PARACHUTE_HOME: ph, PARACHUTE_HUB_ORIGIN: hub, PARACHUTE_OFFLINE: "1", TMPDIR: work };
-  const bin = join(core, "packages/cli/bin/parachute");
-  const cli = (...args: string[]) => execFileSync(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  const { env, bin, cli } = program(core, ph, home, hub);
   // Passwords exist only in memory and, for a moment, in a 0600 file inside the temp home.
   const one = (name: string): Person => ({ name, password: randomBytes(12).toString("base64url") });
   const people: [Person, Person] = [one("ana"), one("ben")];

@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { person, type Someone } from "./people";
-import { samplePage } from "./sample";
+import { blocksPage, remarks, samplePage } from "./sample";
 import { serveSite, type Site } from "./site";
 import { recordsApi, sleep, startParachute, type Stack } from "./stack";
 
@@ -26,6 +26,10 @@ if (process.env.PRISM_SHOTS === "1") {
       await ana.open(plan.id); await page.getByRole("button", { name: "Account menu" }).click(); await shot(page, "02-connected"); await page.keyboard.press("Escape");
       const noted = await api.make("Garden/Noted", "# Noted\n\nA <span data-comment-id=\"c1\">commented</span> word.\n");
       await ana.open(noted.id); await expect(page.getByTestId("read-only-reason")).toBeVisible(); await shot(page, "03-read-only");
+      const blocks = await api.make("Garden/Allotment", blocksPage);
+      for (const r of remarks(blocks.id)) expect((await api.call("POST", "/records", r)).status).toBe(201);
+      await ana.open(blocks.id); await shot(page, "11-blocks");
+      await page.getByRole("button", { name: /^Comments/ }).first().click(); await shot(page, "12-comments");
       const now = await api.stored(plan.id); await api.write(now, samplePage.replace("Ask about the gate.", "Ask about the gate and the lock."));
       await ana.open(plan.id);
       await page.getByRole("button", { name: "Page actions", exact: true }).click(); await shot(page, "04-page-menu");
@@ -37,6 +41,8 @@ if (process.env.PRISM_SHOTS === "1") {
       await page.evaluate(async (id) => { await (window as never as { prismClient: { trashPage(id: string): Promise<void> } }).prismClient.trashPage(id); }, noted.id);
       await page.getByRole("button", { name: "Trash", exact: true }).first().click(); await shot(page, "08-trash"); await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 390, height: 844 }); await shot(page, "09-phone");
+      await ana.open(blocks.id); await shot(page, "13-blocks-phone");
+      await page.getByRole("button", { name: /^Comments/ }).first().click(); await shot(page, "14-comments-phone"); await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 1200, height: 800 });
       await page.evaluate(() => { const k = "prism-direct:session", s = JSON.parse(localStorage.getItem(k)!) as object; localStorage.setItem(k, JSON.stringify({ ...s, ended: true, refresh: "x", expires: 0 })); window.dispatchEvent(new Event("storage")); });
       await shot(page, "10-access-ended");
