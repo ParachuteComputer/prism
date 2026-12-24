@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { hasPrismServer } from "../../lib/host/prismServer";
 
 /** Every destination a person may place or hide. Home is not here: it is always the first row. */
 export const TOOL_NAMES = { inbox: "Inbox", messages: "Messages", agent: "Agent conversations", calendar: "Calendar", people: "People", automations: "Automations", map: "Map" } as const;
 export type NavigationTool = keyof typeof TOOL_NAMES;
 type Placement = "pinned" | "tools" | "hidden";
 type Preferences = { version: 1; order: NavigationTool[]; placement: Record<NavigationTool, Placement>; density: "comfortable" | "compact" };
+/** Destinations only a Prism Server can fill: not offered, and not listed, without one. */
+const SERVER_TOOLS: NavigationTool[] = ["inbox", "messages", "agent", "automations"];
 const KEY = "prism:navigation-preferences:v1";
 const TOOL_IDS = Object.keys(TOOL_NAMES) as NavigationTool[];
 /** These three were fixed rows under Home before they could be placed; that stays their default. */
@@ -58,6 +61,7 @@ export function NavigationPreferences({ preferences, onClose }: { preferences: R
     element?.showModal();
     return () => { element?.close(); if (trigger?.isConnected) trigger.focus(); };
   }, []);
+  const listed = preferences.value.order.filter((id) => hasPrismServer() || !SERVER_TOOLS.includes(id));
   return <dialog ref={dialog} aria-labelledby="navigation-preferences-title" className="workspace-navigation-preferences"
     onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }} onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); if (event.target === event.currentTarget && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) onClose(); }}>
     <div className="flex items-start justify-between gap-4">
@@ -70,14 +74,14 @@ export function NavigationPreferences({ preferences, onClose }: { preferences: R
       </select>
     </label>
     <div className="divide-y divide-[var(--glass-border)]">
-      {preferences.value.order.map((id, index) => <div key={id} className="flex flex-wrap items-center gap-2 py-2">
+      {listed.map((id, index) => <div key={id} className="flex flex-wrap items-center gap-2 py-2">
         <span className="min-w-20 flex-1 text-sm">{TOOL_NAMES[id]}</span>
         <select aria-label={`${TOOL_NAMES[id]} placement`} value={preferences.value.placement[id]} onChange={event => preferences.setPlacement(id, event.target.value as Placement)} className="min-h-control rounded-control border border-[var(--glass-border)] bg-[var(--bg-base)] px-2 text-sm">
           <option value="pinned">Pinned</option><option value="tools">In Tools</option><option value="hidden">Hidden</option>
         </select>
         <div className="flex">
-          <button type="button" aria-label={`Move ${TOOL_NAMES[id]} up`} disabled={index === 0} onClick={() => preferences.move(id, -1)} className="focus-ring flex h-8 coarse:h-11 w-9 items-center justify-center rounded-control"><ArrowUp size={16} /></button>
-          <button type="button" aria-label={`Move ${TOOL_NAMES[id]} down`} disabled={index === preferences.value.order.length - 1} onClick={() => preferences.move(id, 1)} className="focus-ring flex h-8 coarse:h-11 w-9 items-center justify-center rounded-control"><ArrowDown size={16} /></button>
+          <button type="button" aria-label={`Move ${TOOL_NAMES[id]} up`} disabled={index === 0} onClick={() => preferences.move(id, preferences.value.order.indexOf(listed[index - 1]!) - preferences.value.order.indexOf(id))} className="focus-ring flex h-8 coarse:h-11 w-9 items-center justify-center rounded-control"><ArrowUp size={16} /></button>
+          <button type="button" aria-label={`Move ${TOOL_NAMES[id]} down`} disabled={index === listed.length - 1} onClick={() => preferences.move(id, preferences.value.order.indexOf(listed[index + 1]!) - preferences.value.order.indexOf(id))} className="focus-ring flex h-8 coarse:h-11 w-9 items-center justify-center rounded-control"><ArrowDown size={16} /></button>
         </div>
       </div>)}
     </div>

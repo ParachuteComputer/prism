@@ -13,12 +13,13 @@ export function AccountMenu() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState<string | null>(null);
+  const [connectedTo, setConnectedTo] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let live = true;
-    account?.getProfile().then((p) => { if (live) setName(p.name?.trim() || p.email || null); }).catch(() => undefined);
+    account?.getProfile().then((p) => { if (live) { setName(p.name?.trim() || p.email || null); setConnectedTo(p.connectedTo); } }).catch(() => undefined);
     return () => { live = false; };
   }, [account]);
 
@@ -57,12 +58,13 @@ export function AccountMenu() {
         <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Account menu" onClick={() => setOpen((v) => !v)}
           className="interactive focus-ring flex flex-1 min-w-0 items-center gap-2.5 text-left" style={{ minHeight: "var(--workspace-control-height)", padding: "0 10px" }}>
           <span className="flex items-center justify-center flex-shrink-0" style={{ width: 16, color: "var(--text-muted)" }}><CircleUser size={16} /></span>
-          <span className="flex-1 truncate">{name ?? "Account"}</span>
+          <span className="flex-1 truncate" title={connectedTo}>{name ?? "Account"}</span>
         </button>
       </div>
       {open && (
         <div role="menu" aria-label="Account" className="glass-elevated"
           style={{ position: "absolute", left: 6, right: 6, bottom: "calc(100% + 4px)", padding: 4, borderRadius: "var(--radius-md)", border: "1px solid var(--border-subtle)", zIndex: 30 }}>
+          {connectedTo && <p role="presentation" data-testid="connected-to" className="text-xs" style={{ padding: "6px 10px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>Connected to {connectedTo}</p>}
           <button type="button" role="menuitem" className={item} style={itemStyle}
             onClick={() => { setOpen(false); useUIStore.getState().setSettingsOpen(true); }}>
             <Settings2 size={16} style={{ color: "var(--text-muted)" }} /> Settings

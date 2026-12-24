@@ -18,6 +18,7 @@ import { ShareButton } from "./ShareButton";
 import { PageActionsButton } from "../pages/PageActionsMenu";
 import { SyncStateBadge } from "./SyncStateBadge";
 import { QueryClientContext } from "@tanstack/react-query";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { agentKeys, useAgentClient } from "../../data/AgentClientContext";
 import type { AgentSessionSummary } from "../../lib/agent/sessions";
 import { PageIcon } from "../../lib/pages/icons";
@@ -440,7 +441,7 @@ export function TabBar() {
           <HeaderSelectionAsk key="agent-selection" editor={activeEditor} register={(attach) => { attachSelection.current = attach; }} />
         )}
         {/* Labelled Agent button with an activity dot while a turn runs. */}
-        <button
+        {hasPrismServer() && <button
           type="button"
           onClick={(event) => {
             event.currentTarget.focus({ preventScroll: true });
@@ -458,7 +459,7 @@ export function TabBar() {
           <Bot size={16} aria-hidden />
           <span>Agent</span>
           {agentActive && <span className="tabbar-activity-dot" aria-hidden />}
-        </button>
+        </button>}
         {/* Panel toggle = opens Metadata by default */}
         <IconButton
           onClick={() => {

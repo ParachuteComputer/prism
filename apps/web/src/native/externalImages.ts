@@ -52,8 +52,9 @@ export const proxyPath = (src: string): string => `/api/media/proxy?u=${encodeUR
  * other files are downloaded by the block's own button. Comms media
  * (`/api/comms/media/<signed token>`, Messages) is the same: the token is bound to
  * this device, so it must be fetched with the bearer, never loaded from the URL.
+ * `/api/storage/<day>/<file>` is a file as Parachute's own Core writes it in a page (src/direct).
  */
-const ATTACHMENT_PATH = /^\/api\/attachments\/[A-Za-z0-9_-]{1,64}$|^\/api\/comms\/media\/[A-Za-z0-9_-]{1,2000}\.[A-Za-z0-9_-]{43}$/;
+const ATTACHMENT_PATH = /^\/api\/attachments\/[A-Za-z0-9_-]{1,64}$|^\/api\/storage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$|^\/api\/comms\/media\/[A-Za-z0-9_-]{1,2000}\.[A-Za-z0-9_-]{43}$/;
 export function ownAttachmentPath(src: string | null | undefined, apiOrigin: string): string | null {
   const s = (src ?? "").trim();
   if (ATTACHMENT_PATH.test(s)) return s;

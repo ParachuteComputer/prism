@@ -42,8 +42,11 @@ export function readPage(body: string): string {
   const text = lf(body);
   if (!text.trim()) return "";
   if (isHtmlPage(text)) return text;
-  // marked ends a code block's text with a line break that is not in the code.
-  return taskListsInHtml(marked.parse(text, { async: false })).replace(/\n<\/code><\/pre>/g, "</code></pre>");
+  return taskListsInHtml(marked.parse(text, { async: false }))
+    // marked ends a code block's text with a line break that is not in the code.
+    .replace(/\n<\/code><\/pre>/g, "</code></pre>")
+    // A quote that starts `[!note]` is a callout to other readers, and its first line is the title: that line end counts.
+    .replace(/(<blockquote>\n<p>\[![\w-]+\](?:(?!<\/p>|<br>)[^\n])*)\n/g, "$1<br>");
 }
 
 // ── comparing ───────────────────────────────────────────────────────────────
@@ -86,6 +89,7 @@ function converter(bullet: "-" | "*"): TurndownService {
   t.escape = (s: string) => escape(s)
     .replace(/\\\[\\\[([^\n]*?)\\\]\\\]/g, (_m, inner: string) => `[[${inner.replace(/\\([_*[\]])/g, "$1")}]]`) // a wiki link is the vault's own syntax
     .replace(/\\\[\^([\w-]+)\\\]/g, "[^$1]") // a footnote's mark: plain text to Prism, a footnote to other readers
+    .replace(/\\\[!([\w-]+)\\\]/g, "[!$1]") // a quote's `[!note]`
     .replace(/(\w)\\_(?=\w)/g, "$1_")
     .replace(/<(?=[a-zA-Z/!?])/g, "\\<")
     .replace(/&(?=#?\w+;)/g, "\\&")
@@ -97,6 +101,10 @@ function converter(bullet: "-" | "*"): TurndownService {
   t.addRule("inlineTag", {
     filter: ((n: unknown) => /^(U|MARK)$/.test(el(n).nodeName) || (el(n).nodeName === "SPAN" && !el(n).dataset.type && el(n).attributes.length > 0)) as never,
     replacement: (content, n) => { const open = (el(n).cloneNode(false) as HTMLElement).outerHTML; const cut = open.lastIndexOf("</"); return open.slice(0, cut) + content + open.slice(cut); },
+  });
+  t.addRule("quote", {
+    filter: "blockquote",
+    replacement: (content) => `\n\n${content.trim().replace(/^(\[![\w-]+\][^\n]*?)\\\n/, "$1\n").replace(/^/gm, "> ").replace(/^> $/gm, ">")}\n\n`,
   });
   t.addRule("strike", { filter: ["s", "del"] as never, replacement: (c) => `~~${c}~~` });
   t.addRule("bareLink", { filter: ((n: unknown) => el(n).nodeName === "A" && el(n).getAttribute("href") === el(n).textContent && /^https?:\/\/[^\s<>]+$/.test(el(n).textContent ?? "")) as never, replacement: (_c, n) => `<${el(n).textContent}>` });
@@ -200,6 +208,8 @@ function inventory(html: string): { text: string; things: string[] } {
   const body = parse(html), things: string[] = [];
   const walk = (node: Node) => {
     if (node.nodeType === Node.COMMENT_NODE) things.push("#comment");
+    // Several spaces in a row are nothing in a sentence, but part of what a piece of code says.
+    if (node.nodeName === "CODE" && node.parentNode?.nodeName !== "PRE" && /\s\s|\s*\n/.test(node.textContent ?? "")) things.push(`#spaces=${node.textContent}`);
     if (node instanceof Element) {
       const tag = SAME_TAG[node.nodeName] ?? node.nodeName;
       if (!LOOSE.has(tag)) things.push(tag);
@@ -216,6 +226,17 @@ function inventory(html: string): { text: string; things: string[] } {
   return { text: (body.textContent ?? "").replace(/\s+/g, ""), things };
 }
 
+/** A formula with line breaks or backslashes: to the editor it is a sentence, and a sentence loses both. */
+function formula(body: string): boolean {
+  let found = false;
+  marked.walkTokens(marked.lexer(body), (t) => {
+    if (t.type !== "paragraph" && t.type !== "text" && t.type !== "heading") return;
+    const text = t.raw.replace(/(`+)[\s\S]*?\1/g, "");
+    if (/\$\$[^$]*[\n\\][^$]*\$\$/.test(text) || /\$(?=\S)[^$\n]*\\[a-zA-Z][^$\n]*\$/.test(text)) found = true;
+  });
+  return found;
+}
+
 /** Why this stored page must not be edited here, in words for a person; null = safe. */
 export function unsafePage(stored: string): string | null {
   const body = lf(stored);
@@ -225,6 +246,7 @@ export function unsafePage(stored: string): string | null {
   if (definitions(body).some((d) => d.trim().startsWith("[^"))) return "a footnote that would turn into a link";
   const html = readPage(body);
   if (/data-comment-id/.test(html)) return "comments anchored in the text";
+  if (formula(body)) return "a mathematical formula";
   if (/data-suggestion|<(ins|del)\s[^>]*data-/.test(html)) return "suggested edits";
   const before = inventory(html), after = inventory(readPage(writeFresh(throughEditor(body))));
   if (before.text !== after.text) return "text the editor can’t show";
@@ -232,7 +254,7 @@ export function unsafePage(stored: string): string | null {
   for (const thing of after.things) have.set(thing, (have.get(thing) ?? 0) + 1);
   for (const thing of before.things) {
     const n = have.get(thing) ?? 0;
-    if (!n) return NAMES[thing] ?? `formatting the editor can’t keep (${thing.toLowerCase()})`;
+    if (!n) return thing.startsWith("#spaces") ? "code with several spaces in a row" : NAMES[thing] ?? `formatting the editor can’t keep (${thing.toLowerCase()})`;
     have.set(thing, n - 1);
   }
   return null;

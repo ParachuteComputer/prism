@@ -22,7 +22,7 @@ import type { PropertyBatchResult } from "../../lib/database/wire";
 import { Popover } from "./Popover";
 import { PropertyValue } from "./PropertyValue";
 import { rowPath } from "./config";
-import { copyFilesNotice } from "../../lib/pages/model";
+import { copyFilesNotice, referencesAttachments } from "../../lib/pages/model";
 
 export interface UndoAction {
   label: string;
@@ -204,7 +204,7 @@ export function BulkBar({ rows, props, dbPath, canEditRow, canCreate, onDone, on
         const n = await client.createNote({ content: src.content ?? "", path: rowPath(dbPath, `${title} ${Date.now().toString(36).slice(-4)}`), tags: (src.tags ?? []).filter((t) => t !== "prism-trashed"), metadata: { ...meta, title } });
         made.push(n.id);
         // Each copy gets its own files (wave 3); a failure leaves the row, never the batch.
-        if (client.copyAttachments && ((src.content ?? "").includes("/api/attachments/") || JSON.stringify(meta).includes("/api/attachments/"))) {
+        if (client.copyAttachments && referencesAttachments({ content: src.content, metadata: meta })) {
           if (copyFilesNotice(await client.copyAttachments(n.id).catch(() => null))) filesMissed++;
         }
       } catch {

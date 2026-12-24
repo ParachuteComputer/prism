@@ -45,13 +45,14 @@ export function downloadBlob(name: string, blob: Blob): void {
 
 /**
  * Save one of OUR attachments (`/api/attachments/<id>`). `fetcher` is the installed server
- * transport (cookie in the PWA); the app's shell fetches it itself.
+ * transport (cookie in the PWA); the app's shell fetches it itself. A vault's own file
+ * (`/api/storage/…`, a browser host talking to Parachute itself) always goes through `fetcher`.
  */
 export async function saveOwnAttachment(fetcher: (path: string) => Promise<Response>, url: string, name: string): Promise<SaveOutcome> {
   const id = OWN_ATTACHMENT.exec(url)?.[1];
-  if (!id) throw new Error("not an attachment");
+  if (!id && !url.startsWith("/api/storage/")) throw new Error("not an attachment");
   const native = shell();
-  if (typeof native?.saveAttachment === "function") {
+  if (id && typeof native?.saveAttachment === "function") {
     try {
       return (await native.saveAttachment(id, name || "file")) ? "saved" : "cancelled";
     } catch (e) {

@@ -12,6 +12,8 @@ export interface AccountProfile {
   isServerOwner?: boolean;
   /** The server this account lives on, as shown to the person (its host). */
   serverName?: string;
+  /** Where this shell is connected, in full, when that is not a Prism Server ("garden at hub.example"). */
+  connectedTo?: string;
 }
 
 /**

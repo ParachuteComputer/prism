@@ -508,7 +508,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
       {editor && <KeyboardToolbar editor={editor} selection={<SelectionActions editor={editor} allowFormatting={!notEditable} />} />}
 
       {unsafe && <p role="status" data-testid="read-only-reason" className="mx-6 mt-2 px-3 py-2 text-sm" style={{ border: "1px solid var(--border-strong, currentColor)", borderRadius: "var(--radius-md)" }}>
-        Read-only here. This page has {unsafe}, and saving it as Markdown would lose that.
+        <b>Read-only.</b> This page has {unsafe}. Pages are saved here as Markdown, which can’t hold that, so editing is off and nothing is lost.
       </p>}
 
       {/* Governed note (web, non-owner): the propose-for-review affordance, plus

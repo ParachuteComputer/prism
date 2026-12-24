@@ -106,6 +106,22 @@ export interface CopyBodyOptions {
   /** The copy of page `id` when that page is copied along with this one, else null.
    *  Sub-page rows and page mentions that name it are re-pointed at the copy. */
   pageId?: (id: string) => string | null | undefined;
+  /** The body is Markdown that may hold HTML (a Markdown host's page), not an HTML page. */
+  markdown?: boolean;
+}
+
+/** A Markdown body's parts, fenced code apart from the rest. Joined again they are the body. */
+function fenced(body: string): Array<{ code: boolean; text: string }> {
+  const parts: Array<{ code: boolean; text: string }> = [];
+  let fence = "";
+  for (const line of body.split(/(?<=\n)/)) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    const opens = !fence && !!mark, closes = !!fence && mark[0] === fence[0] && mark.length >= fence.length;
+    const code = !!fence || opens, last = parts[parts.length - 1];
+    if (last && last.code === code && !opens) last.text += line; else parts.push({ code, text: line });
+    if (opens) fence = mark; else if (closes) fence = "";
+  }
+  return parts;
 }
 
 /** A tag as written, with one attribute's value replaced (the value must be attribute-safe). */
@@ -116,7 +132,11 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const JOINABLE = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
 
 export function cleanCopyBody(body: string, uid: () => string = defaultUid, opts: CopyBodyOptions = {}): string {
-  if (!body || !startsAsHtml(body)) return body;
+  if (opts.markdown) return fenced(body).map((p) => (p.code ? p.text : cleanHtml(p.text, uid, opts))).join("");
+  return body && startsAsHtml(body) ? cleanHtml(body, uid, opts) : body;
+}
+
+function cleanHtml(body: string, uid: () => string, opts: CopyBodyOptions): string {
   const copyOf = (id: string | undefined): string | null => {
     const next = id && opts.pageId ? opts.pageId(id) : null;
     return next && SAFE_ID.test(next) ? next : null;
@@ -250,6 +270,7 @@ export function repointWikilinks(body: string, pathOf: (target: string) => strin
     const inner = body.slice(at + 2, end);
     let cut = inner.length;
     for (let i = 0; i < inner.length; i++) { const c = inner.charCodeAt(i); if (c === 124 || c === 35) { cut = i; break; } }
+    if (inner[cut] === "|" && inner[cut - 1] === "\\") cut--; // `[[page\|label]]`: the bar as a Markdown table needs it
     const raw = inner.slice(0, cut);
     const target = raw.trim();
     const next = target ? pathOf(target.toLowerCase().endsWith(".md") ? target.slice(0, -3) : target) : null;

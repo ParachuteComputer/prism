@@ -1,4 +1,5 @@
 import { NavigationPreferences, useNavigationPreferences, TOOL_NAMES, type NavigationTool } from "./NavigationPreferences";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { useNoteShortcuts } from "./NoteShortcuts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Search, Calendar, MessageSquare, PenSquare, Bot, RefreshCw, ChevronRight, FileText, Star, X, MapPin, FolderPlus, ChevronsDownUp, Sparkles, Users, Plus, Settings2, LayoutTemplate, ChevronDown } from "lucide-react";
@@ -136,12 +137,12 @@ export function Navigation() {
   const tools: Record<NavigationTool, { icon: React.ReactNode; onClick: () => void; active: boolean; trailing?: React.ReactNode; ariaLabel?: string; available?: boolean }> = {
     inbox: { icon: <InboxIcon size={16} />, onClick: openInbox, active: activeNoteId === "notifications", available: inbox.available,
       ariaLabel: inbox.count > 0 ? `Inbox, ${inbox.count} unread` : "Inbox", trailing: <span className="flex items-center" style={{ paddingRight: 8 }}><InboxBadge /></span> },
-    messages: { icon: <MessageSquare size={16} />, onClick: handleOpenMessages, active: activeNoteId === "vault-messages",
+    messages: { icon: <MessageSquare size={16} />, onClick: handleOpenMessages, active: activeNoteId === "vault-messages", available: hasPrismServer(),
       trailing: <RowAction title="Compose message" onClick={() => setShowCompose(true)} icon={<PenSquare size={14} />} /> },
     agent: { icon: <Sparkles size={16} />, onClick: () => openAgentChat(), active: activeNoteId === "agent-chat", available: !!agentChat },
     calendar: { icon: <Calendar size={16} />, onClick: handleOpenCalendar, active: activeNoteId === "calendar-dashboard" },
     people: { icon: <Users size={16} />, onClick: () => openTab("people", "People", "people" as ContentType), active: activeNoteId === "people" },
-    automations: { icon: <Bot size={16} />, onClick: handleOpenAgentActivity, active: activeNoteId === "agent-activity" },
+    automations: { icon: <Bot size={16} />, onClick: handleOpenAgentActivity, active: activeNoteId === "agent-activity", available: hasPrismServer() },
     map: { icon: <MapPin size={16} />, onClick: handleOpenMap, active: activeNoteId === "map" },
   };
   const toolRows = (placement: "pinned" | "tools") => preferences.value.order.filter(id => preferences.value.placement[id] === placement && tools[id].available !== false)
@@ -328,7 +329,7 @@ export function Navigation() {
           </button>
         </div>}
         {!guest && <TrashDropTarget />}
-        <NavItem icon={<Settings2 size={16} />} label="Workspace settings" active={openTabs.find(t => t.id === activeTabId)?.noteId === "network"} onClick={handleOpenNetwork} />
+        {hasPrismServer() && <NavItem icon={<Settings2 size={16} />} label="Workspace settings" active={openTabs.find(t => t.id === activeTabId)?.noteId === "network"} onClick={handleOpenNetwork} />}
         {/* NP-SB-15: the one truthful sync state, in the sidebar footer — beside the account while it
             is short ("Synced"), on its own line when it has more to say. */}
         <div className="workspace-footer-status">

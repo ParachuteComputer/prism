@@ -17,7 +17,8 @@ import { formatValue, isSystemKey, looksLikeEmail, PROPERTY_KIND_LABELS, propert
 import { isFieldKey } from "../../lib/database/query";
 import { queryKeys } from "../../lib/parachute/queries";
 import type { Note } from "../../lib/types";
-import { createBlankDatabase, NewDatabaseError, newDatabaseErrorDetail, type NewDatabaseProgress } from "./createDatabase";
+import { withoutExtension } from "../../lib/pages/model";
+import { createBlankDatabase, NEW_TAG_NAME, NewDatabaseError, newDatabaseErrorDetail, type NewDatabaseProgress } from "./createDatabase";
 import { noteTitle, runQuery, type QueryRow, type QuerySpec } from "../../lib/database/query";
 import type { CsvImportResponse } from "../../lib/database/wire";
 import type { VaultClient } from "../../data/VaultClient";
@@ -113,7 +114,7 @@ export function CsvImportDialog({ tag, dbPath, props, onClose }: { tag: string; 
       return { error: e instanceof CsvError ? e.message : "This file is not valid CSV." };
     }
   }, [csv]);
-  const pathPrefix = (dbPath ?? `vault/${tag}`).replace(/\.[^./]+$/, "");
+  const pathPrefix = withoutExtension(dbPath ?? `vault/${tag}`);
   const editable = props.filter((p) => !p.system);
 
   const load = async (file: File) => {
@@ -250,7 +251,6 @@ export interface CsvNewDatabasePlan {
   columns: CsvColumnPlan[];
 }
 
-const TAG_NAME = /^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/;
 const YES_NO = new Set(["true", "false", "yes", "no", "1", "0", "checked", "unchecked"]);
 
 /** A unique, valid property key for a column header. */
@@ -358,7 +358,7 @@ export async function importCsvAsNewDatabase(client: VaultClient, opts: {
   // 4. The rows.
   const mapping: Record<string, string> = {};
   for (const c of opts.plan.columns) if (c.name) mapping[c.name] = c.as === "title" ? "$title" : c.as === "skip" ? "" : c.key;
-  const pathPrefix = (note.path ?? `vault/${opts.tag}`).replace(/\.[^./]+$/, "");
+  const pathPrefix = withoutExtension(note.path ?? `vault/${opts.tag}`);
   try {
     const result = await client.importCsv({ tag: opts.tag, csv: opts.csv, mapping, pathPrefix, dryRun: false });
     return { note, result };
@@ -423,7 +423,7 @@ export function CsvNewDatabaseDialog({ folder = "", adopt, onClose, onCreated }:
     }) });
   };
   const hasTitle = !!plan?.columns.some((c) => c.as === "title");
-  const tagOk = TAG_NAME.test(tag.trim());
+  const tagOk = NEW_TAG_NAME.test(tag.trim());
   const ready = !!plan && hasTitle && tagOk && !!title.trim();
 
   const preview = async () => {

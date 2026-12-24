@@ -27,6 +27,7 @@ import {
   createBlankDatabase,
   mintNewTag,
   NEW_TAG_NAME,
+  TAG_NAME_HINT,
   NewDatabaseError,
   newTagAvailability,
   starterStatusProperty,
@@ -108,7 +109,7 @@ export function NewDatabaseDialog({ folder = "", initialName = "", initialView =
     const typed = tag.trim();
     if (!tagEdited && !name.trim()) { setTag(""); setTagState({ state: "idle" }); return; }
     if (tagEdited && !typed) { setTagState({ state: "idle" }); return; }
-    if (tagEdited && !NEW_TAG_NAME.test(typed)) { setTagState({ state: "refused", detail: "Use a tag name: letters, numbers, - or _." }); return; }
+    if (tagEdited && !NEW_TAG_NAME.test(typed)) { setTagState({ state: "refused", detail: TAG_NAME_HINT }); return; }
     setTagState({ state: "checking" });
     const t = setTimeout(async () => {
       try {

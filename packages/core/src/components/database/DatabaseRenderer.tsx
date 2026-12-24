@@ -37,7 +37,7 @@ import { FilterEditor, SortEditor, ViewSettings } from "./ViewControls";
 import { BoardView, CalendarAgenda, CalendarMonthTouch, CalendarView, GalleryView, ListView, TableView, monthGrid, type RowSelection, type ViewContext } from "./views";
 import { defaultConfig, defaultVisibleKeys, duplicateView, fitDatabaseConfig, MAX_VIEWS, moveView, newViewId, followConversions, readDatabaseConfig, rowPath, VIEW_LABELS, VIEW_TYPES, type DatabaseConfig, type DatabaseTemplate, type DatabaseView, type OpenMode, type ViewType } from "./config";
 import { RowPeek } from "./RowPeek";
-import { pageTitle } from "../../lib/pages/model";
+import { pageTitle, referencesAttachments } from "../../lib/pages/model";
 import { BulkBar, UndoToast, type UndoAction } from "./BulkBar";
 import { createTemplateNote, isTemplateFor, NewButton, TemplateEditor, templateProps } from "./Templates";
 import { resolveTemplateContent, resolveTemplateMetadata, templateCreator } from "../../lib/pages/templates";
@@ -316,7 +316,7 @@ export function DatabasePage({ note, readOnly, embedded }: RendererProps & {
     const path = rowPath(note.path, titleText);
     const stored = pageTitle(path) === titleText.trim() ? {} : { title: titleText };
     const created = await client.createNote({ content, path, tags: [...tags], metadata: { ...defaults, ...fromTemplate, ...(preset ?? {}), ...stored, ...(privateTo !== null ? { prism_visibility: "private", ...(privateTo ? { prism_creator: privateTo } : {}) } : {}) } });
-    if (content && client.copyAttachments && content.includes("/api/attachments/")) await client.copyAttachments(created.id).catch(() => null);
+    if (content && client.copyAttachments && referencesAttachments({ content })) await client.copyAttachments(created.id).catch(() => null);
     invalidateRows();
     return created;
   };

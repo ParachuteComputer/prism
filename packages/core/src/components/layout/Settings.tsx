@@ -9,6 +9,7 @@ import { useIsWeb } from "../../data/Platform";
 import { useAccount } from "../../data/Account";
 import { AccountSettings } from "./AccountSettings";
 import { DesktopOnlyNotice } from "../ui/DesktopOnlyNotice";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { useHostServices } from "../../data/HostServicesContext";
 import { useVaultClient } from "../../data/VaultClientContext";
 import { ServerAiModels } from "./ServerAiModels";
@@ -177,12 +178,11 @@ export function Settings({ open, onClose }: SettingsProps) {
   const tabs: Array<{ id: SectionId; label: string }> = [
     // Account is web-session only (the shell provides an AccountClient); hidden on
     // desktop (local owner, no session).
-    ...(account ? [{ id: "account" as const, label: "Account" }] : []),
+    ...(account && hasPrismServer() ? [{ id: "account" as const, label: "Account" }] : []),
     { id: "appearance", label: "Appearance" },
-    { id: "inputs", label: "Inputs & integrations" },
-    { id: "ai", label: "AI & agent" },
+    ...(hasPrismServer() ? [{ id: "inputs" as const, label: "Inputs & integrations" }, { id: "ai" as const, label: "AI & agent" }] : []),
     // Notifications are delivered by the Prism Server to a signed-in account.
-    ...(account ? [{ id: "notifications" as const, label: "Notifications" }] : []),
+    ...(account && hasPrismServer() ? [{ id: "notifications" as const, label: "Notifications" }] : []),
     ...(host?.searchIndex ? [{ id: "search" as const, label: "Search index" }] : []),
     ...(host?.cleanup ? [{ id: "cleanup" as const, label: "Clean-up" }] : []),
     { id: "advanced", label: "Advanced" },
@@ -202,7 +202,7 @@ export function Settings({ open, onClose }: SettingsProps) {
             {tabs.map((t) => (
               <button key={t.id} aria-pressed={activeTab === t.id} onClick={() => setTab(t.id)} className="focus-ring">{t.label}</button>
             ))}
-            <p>Appearance applies on this device. Account, inputs and AI settings say where they are kept.</p>
+            <p>{hasPrismServer() ? "Appearance applies on this device. Account, inputs and AI settings say where they are kept." : "These settings are kept on this device."}</p>
           </nav>
           <div className="prism-settings__content" data-settings-section={activeTab}>
             <div className="prism-settings__section-heading">
