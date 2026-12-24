@@ -551,7 +551,7 @@
 
 /* w14 visual, defect 24: a row peek is a narrow panel ON its database — no breadcrumb back to where
    the reader already is, a title sized for 640 px, less air above it. */
-.db-peek .document-writing-scroll { padding-top: 20px; }
+.db-peek .document-writing-scroll { --page-top: 20px; padding-top: var(--page-top); }
 .db-peek .document-page-header { --document-title-size: 28px; margin-bottom: 20px; }
 .db-peek .document-breadcrumb { display: none; }
 

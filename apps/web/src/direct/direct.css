@@ -1,7 +1,7 @@
 .direct-bar[hidden] { display: none; }
 @media (max-width: 767px) { .direct-bar { left: 8px; right: 8px !important; bottom: 80px !important; flex-wrap: wrap; } }
 .direct-bar { position: fixed; right: 12px; bottom: 44px; z-index: 40; display: flex; gap: 10px; align-items: center; padding: 6px 10px; font-size: 12px; background: var(--bg-base); color: var(--text-primary); border: 1px solid currentColor; border-radius: 8px; }
-.direct-bar button, .direct-dialog button, .direct-sign-in button { padding: 6px 12px; min-height: 32px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; cursor: pointer; }
+.direct-bar button, .direct-dialog button { padding: 6px 12px; min-height: 32px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; cursor: pointer; }
 .direct-bar button[data-testid="needs-review"] { font-weight: 700; border-width: 2px; }
 .direct-dialog button:disabled { opacity: .45; cursor: default; }
 .direct-dialog { margin: auto; width: min(680px, 92vw); max-height: 86vh; overflow: auto; padding: 20px; color: var(--text-primary); background: var(--bg-base); border: 1px solid currentColor; border-radius: 10px; }
@@ -12,8 +12,16 @@
 .direct-dialog label { margin-right: 16px; }
 .direct-dialog pre { margin: 4px 0 10px; padding: 8px; white-space: pre-wrap; font: inherit; border: 1px solid; border-color: color-mix(in srgb, currentColor 30%, transparent); border-radius: 6px; }
 .direct-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.direct-sign-in { max-width: 380px; margin: 16vh auto; padding: 24px; display: grid; gap: 14px; font: 15px system-ui, sans-serif; }
-.direct-sign-in a { color: inherit; }
-.direct-sign-in h1 { margin: 0; font-size: 24px; }
-.direct-sign-in label { display: grid; gap: 4px; }
-.direct-sign-in input { padding: 8px 10px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; }
+.direct-sign-in { box-sizing: border-box; width: min(400px, 100% - 32px); margin: clamp(24px, 14vh, 160px) auto; padding: 28px; display: grid; gap: 16px; font: 15px/1.5 system-ui, sans-serif; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); }
+.direct-sign-in h1 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 600; }
+.direct-sign-in p { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.direct-sign-in p[role="alert"] { color: var(--text-primary); font-weight: 600; }
+.direct-sign-in label { display: grid; gap: 6px; font-weight: 500; }
+.direct-sign-in input { min-width: 0; padding: 9px 12px; font: inherit; font-weight: 400; color: inherit; background: transparent; border: 1px solid var(--control-border); border-radius: var(--control-radius); }
+.direct-primary { min-height: 44px; padding: 8px 16px; font: inherit; font-weight: 600; color: var(--action-fg); background: var(--action-bg); border: 0; border-radius: var(--control-radius); cursor: pointer; }
+.direct-primary:enabled:hover { background: var(--action-hover); }
+.direct-primary:enabled:active { background: var(--action-active); }
+.direct-primary:disabled { opacity: .6; cursor: default; }
+.direct-sign-in footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding-top: 14px; font-size: 13px; color: var(--text-secondary); border-top: 1px solid var(--border-subtle); }
+.direct-sign-in footer a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.direct-sign-in footer a:hover { color: var(--text-primary); }

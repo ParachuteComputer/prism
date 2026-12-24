@@ -19,7 +19,8 @@ if (process.env.PRISM_SHOTS === "1") {
     try {
       const shot = async (page: Page, name: string) => { await sleep(700); await page.screenshot({ path: `${out}${name}.png` }); };
       const start = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage();
-      await start.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=garden`); await shot(start, "01-connect");
+      await start.goto(site.origin); await shot(start, "01-connect"); // a first visit: no hub is filled in
+      await start.setViewportSize({ width: 390, height: 844 }); await shot(start, "11-phone-connect");
       const api = recordsApi(stack), ana: Someone = await person(browser, stack, site, stack.people[0]), page = ana.page;
       const plan = await api.make("Garden/Plan", samplePage, { tags: ["computer.parachute/release-note"] });
       await api.make("Garden/Plan/Peas", "Peas.\n");
@@ -37,7 +38,11 @@ if (process.env.PRISM_SHOTS === "1") {
       await page.evaluate(async (id) => { await (window as never as { prismClient: { trashPage(id: string): Promise<void> } }).prismClient.trashPage(id); }, noted.id);
       await page.getByRole("button", { name: "Trash", exact: true }).first().click(); await shot(page, "08-trash"); await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 390, height: 844 }); await shot(page, "09-phone");
+      await page.getByRole("navigation", { name: "Mobile workspace" }).getByRole("button", { name: "Notes" }).click(); await page.getByRole("button", { name: "Account menu" }).click(); await shot(page, "12-phone-account");
       await page.setViewportSize({ width: 1200, height: 800 });
+      const held = await api.make("Garden/Held", "# Held\n\nA <span data-comment-id=\"c1\">commented</span> word.\n"); await ana.open(held.id);
+      await page.setViewportSize({ width: 390, height: 844 }); await shot(page, "13-phone-read-only");
+      await page.setViewportSize({ width: 1200, height: 800 }); await ana.open(plan.id);
       await page.evaluate(() => { const k = "prism-direct:session", s = JSON.parse(localStorage.getItem(k)!) as object; localStorage.setItem(k, JSON.stringify({ ...s, ended: true, refresh: "x", expires: 0 })); window.dispatchEvent(new Event("storage")); });
       await shot(page, "10-access-ended");
     } finally { await site.stop(); await stack.stop(); }

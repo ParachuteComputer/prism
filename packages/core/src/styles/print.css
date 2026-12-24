@@ -140,6 +140,7 @@
   #workspace-document .empty-page-starters,
   #workspace-document .keyboard-toolbar,
   #workspace-document .page-locked-banner,
+  #workspace-document .document-read-only,
   #workspace-document .workspace-skip-link,
   #workspace-document [role="toolbar"],
   #workspace-document [role="menu"],

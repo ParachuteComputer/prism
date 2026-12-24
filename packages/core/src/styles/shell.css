@@ -200,6 +200,12 @@ html[data-page-width="wide"] #workspace-document:not([data-page-full="true"]) { 
 .workspace-footer-status { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; min-width: 0; }
 .workspace-footer-status .workspace-account { flex: 1 1 96px; min-width: 0; }
 .workspace-footer-status .sync-state-region { flex: 0 1 auto; max-width: 100%; }
+.workspace-footer-status .workspace-account button[aria-expanded="true"] { background: var(--surface-active); border-radius: var(--control-radius); }
+/* The account menu is as wide as the sidebar and stands on top of the whole footer: hung from its own
+   row it was half as wide, and lay across the New page button. */
+.workspace-account-menu.glass-elevated { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); z-index: 30; padding: 4px; border: 1px solid var(--glass-border-strong); border-radius: var(--radius-md); }
+.workspace-account-place { margin: 0; padding: 6px 10px 8px; color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.45; overflow-wrap: anywhere; }
+.workspace-account-place b { display: block; color: var(--text-primary); font-weight: 600; }
 /* Anchor the fade to the footer itself: its opaque edge meets the tray with no gap.
    The scroller retains 20px bottom padding so the last row can move clear of the fade.
    This overlay does not mask or clip fixed row menus. */

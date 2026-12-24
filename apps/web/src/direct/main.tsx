@@ -29,7 +29,7 @@ function SignIn({ problem }: { problem?: string }) {
   const [said, setSaid] = useState(problem);
   const [busy, setBusy] = useState(false);
   const asks = new URLSearchParams(location.search), last = lastPlace();
-  const left = parkedHere().map(({ scope: s, count }) => { const m = /^direct:(.+):([^:]+):[^:]*$/.exec(s); return { count, at: m ? `${decodeURIComponent(m[2]!)} at ${hubName(m[1]!)}` : "another vault" }; });
+  const left = parkedHere().map(({ scope: s, count }) => { const m = /^direct:(.+):([^:]+):[^:]*$/.exec(s); return { count, at: m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault" }; });
   return (
     <form className="direct-sign-in" onSubmit={(e) => {
       e.preventDefault();
@@ -39,12 +39,12 @@ function SignIn({ problem }: { problem?: string }) {
     }}>
       <h1>Connect to Parachute</h1>
       <p>Prism opens the pages in your own Parachute vault. You sign in at your hub, and this device talks to the vault directly.</p>
-      <label>Hub address<input name="hub" type="url" required placeholder="https://" defaultValue={asks.get("hub") ?? last?.hub ?? ""} /></label>
+      <label>Hub address<input name="hub" type="url" required placeholder="https://your-hub.example" defaultValue={asks.get("hub") ?? last?.hub ?? ""} /></label>
       <label>Vault<input name="vault" required defaultValue={asks.get("vault") ?? last?.vault ?? "default"} /></label>
-      <button disabled={busy}>{busy ? "Opening your hub…" : "Connect to Parachute"}</button>
+      <button className="direct-primary focus-ring" disabled={busy}>{busy ? "Opening your hub…" : "Connect to Parachute"}</button>
       {said && <p role="alert">{said}</p>}
       {left.map((l) => <p key={l.at} data-testid="parked">{l.count === 1 ? "1 unsent change" : `${l.count} unsent changes`} for {l.at} {l.count === 1 ? "waits" : "wait"} on this device. Connect as the same person to send {l.count === 1 ? "it" : "them"}.</p>)}
-      <small>Free software, AGPL-3.0. <a href={SOURCE} target="_blank" rel="noopener noreferrer">Source code</a></small>
+      <footer><span>Free software, AGPL-3.0</span><a className="focus-ring" href={SOURCE} target="_blank" rel="noopener noreferrer">Source code</a></footer>
     </form>
   );
 }

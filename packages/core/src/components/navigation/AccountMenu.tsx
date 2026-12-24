@@ -50,10 +50,10 @@ export function AccountMenu() {
     setBusy(true);
     try { await account.signOut!(); } finally { setBusy(false); setOpen(false); }
   };
-  const item = "interactive focus-ring flex w-full items-center gap-2.5 text-left";
-  const itemStyle = { minHeight: "var(--workspace-control-height)", padding: "0 10px", borderRadius: "var(--radius-sm)", fontSize: "var(--text-base)", color: "var(--text-primary)" } as const;
+  const item = "interactive focus-ring min-h-control flex w-full items-center gap-2.5 text-left";
+  const itemStyle = { padding: "0 10px", borderRadius: "var(--radius-sm)", fontSize: "var(--text-base)", color: "var(--text-primary)" } as const;
   return (
-    <div ref={root} className="workspace-account" style={{ position: "relative" }}>
+    <div ref={root} className="workspace-account">
       <div className="workspace-nav-row group flex items-center" style={{ color: "var(--text-secondary)", fontSize: "var(--text-base)" }}>
         <button ref={trigger} type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Account menu" onClick={() => setOpen((v) => !v)}
           className="interactive focus-ring flex flex-1 min-w-0 items-center gap-2.5 text-left" style={{ minHeight: "var(--workspace-control-height)", padding: "0 10px" }}>
@@ -62,9 +62,8 @@ export function AccountMenu() {
         </button>
       </div>
       {open && (
-        <div role="menu" aria-label="Account" className="glass-elevated"
-          style={{ position: "absolute", left: 6, right: 6, bottom: "calc(100% + 4px)", padding: 4, borderRadius: "var(--radius-md)", border: "1px solid var(--border-subtle)", zIndex: 30 }}>
-          {connectedTo && <p role="presentation" data-testid="connected-to" className="text-xs" style={{ padding: "6px 10px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>Connected to {connectedTo}</p>}
+        <div role="menu" aria-label="Account" className="workspace-account-menu glass-elevated">
+          {connectedTo && <p role="presentation" data-testid="connected-to" className="workspace-account-place">Connected to <b>{connectedTo}</b></p>}
           <button type="button" role="menuitem" className={item} style={itemStyle}
             onClick={() => { setOpen(false); useUIStore.getState().setSettingsOpen(true); }}>
             <Settings2 size={16} style={{ color: "var(--text-muted)" }} /> Settings
