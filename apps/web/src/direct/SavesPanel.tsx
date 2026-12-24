@@ -1,0 +1,74 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { Choice } from "@prism/core/merge3";
+import { OPEN_SAVED_CHANGES_EVENT, flushAllPendingSaves, reportPendingWrites } from "@prism/core/shell";
+import { session, signIn, signOut } from "./hub";
+import { decide, drop, kept, mergeOf, subscribe, type Review } from "./saves";
+
+const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
+const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
+
+function Question({ review, done }: { review: Review; done: () => void }) {
+  const clashes = mergeOf(review).parts.filter((p) => typeof p !== "string");
+  const [choices, setChoices] = useState<Array<Choice | undefined>>([]);
+  const [said, setSaid] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    try { if (await decide(review, choices as Choice[])) done(); else setSaid("You typed more meanwhile. Look once more."); }
+    catch { setSaid("Not saved: no connection. Both versions are still here."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section data-testid="review">
+      <h2>{name(review)}</h2>
+      <p>You and somebody else changed the same {clashes.length === 1 ? "paragraph" : `${clashes.length} paragraphs`}. Everything else is merged. Both versions are safe here until you choose.</p>
+      {clashes.map((c, i) => (
+        <fieldset key={i}>
+          <legend>Change {i + 1}</legend>
+          <div className="direct-sides">
+            <div><b>Mine</b><pre data-testid="mine">{c.mine ?? "(removed)"}</pre></div>
+            <div><b>Theirs</b><pre data-testid="theirs">{c.theirs ?? "(removed)"}</pre></div>
+          </div>
+          {(["mine", "theirs", ...(review.merges ? ["both"] : [])] as Choice[]).map((c2) => (
+            <label key={c2}><input type="radio" name={`${review.key}-${i}`} checked={choices[i] === c2} onChange={() => setChoices((all) => { const next = [...all]; next[i] = c2; return next; })} /> {LABEL[c2]}</label>
+          ))}
+        </fieldset>
+      ))}
+      <button type="button" disabled={busy || clashes.some((_c, i) => !choices[i])} onClick={() => void send()}>Save page</button>
+      <span role="status">{said}</span>
+    </section>
+  );
+}
+
+/** Who is signed in, what still waits on this device, and the questions a merge could not answer. */
+export function SavesPanel({ vault }: { vault: string }) {
+  const { waiting, reviews } = useSyncExternalStore(subscribe, kept);
+  const online = useSyncExternalStore((fn) => { window.addEventListener("online", fn); window.addEventListener("offline", fn); return () => { window.removeEventListener("online", fn); window.removeEventListener("offline", fn); }; }, () => navigator.onLine);
+  const ended = useSyncExternalStore(subscribe, () => !!session()?.ended);
+  const [said, setSaid] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const stuck = waiting.filter((w) => w.problem);
+  const count = reviews.length + stuck.length;
+  useEffect(() => reportPendingWrites(waiting.length, count), [waiting.length, count]); // the header's and sidebar's own words
+  useEffect(() => { const open = () => dialog.current?.showModal(); window.addEventListener(OPEN_SAVED_CHANGES_EVENT, open); return () => window.removeEventListener(OPEN_SAVED_CHANGES_EVENT, open); }, []);
+  useEffect(() => { if (!count) dialog.current?.close(); }, [count]);
+  return (
+    <>
+      <div className="direct-bar" data-testid="direct-bar">
+        <span>{vault}</span>
+        {!online && <b>Offline</b>}
+        {ended && <button type="button" onClick={() => { const s = session()!; void signIn(s.hub, s.vault); }}>Your sign-in ended. Sign in again</button>}
+        {waiting.length > 0 && <b data-testid="waiting">{waiting.length} waiting to send</b>}
+        {count > 0 && <button type="button" data-testid="needs-review" onClick={() => dialog.current?.showModal()}>Needs review ({count})</button>}
+        {/* The last words typed go to the vault, or wait on this device for the next sign-in. */}
+        <button type="button" onClick={() => void flushAllPendingSaves().then(signOut, () => setSaid("Your last words could not be saved. Copy them first."))}>Sign out</button>
+        <span role="alert">{said}</span>
+      </div>
+      <dialog ref={dialog} className="direct-dialog" aria-label="Needs review">
+        {reviews.map((r) => <Question key={r.key + r.mine + r.theirs} review={r} done={() => undefined} />)}
+        {stuck.map((w) => <section key={w.key}><h2>{name(w)}</h2><p>{w.problem} Your text:</p><pre>{w.mine}</pre><button type="button" onClick={() => drop(w.key)}>Discard my text</button></section>)}
+        <button type="button" onClick={() => dialog.current?.close()}>Later</button>
+      </dialog>
+    </>
+  );
+}
