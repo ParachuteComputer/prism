@@ -1,6 +1,6 @@
 /** The vault's own live socket as Prism's invalidation channel: "this page changed" → the open views read it again. */
 import type { InvalidationSource } from "@prism/core/shell";
-import { key, vaultUrl } from "./hub";
+import { key, session, vaultUrl } from "./hub";
 
 type Handlers = Parameters<InvalidationSource["open"]>[0];
 let current: Handlers | null = null;
@@ -14,7 +14,7 @@ export const liveSource = (onOpen: () => void): InvalidationSource => ({
     const rows = new Map<string, string>();
     const connect = async () => {
       clearTimeout(timer);
-      if (closed || socket) return;
+      if (closed || socket || !session()) return; // signed out (here or in another tab): nothing to listen as
       const ws = socket = new WebSocket(`${vaultUrl().replace(/^http/, "ws")}/api/subscribe?snapshot=none&include_body=false`);
       ws.onopen = () => void key().then((token) => ws.send(JSON.stringify({ type: "auth", token })), () => ws.close());
       ws.onmessage = (e) => {

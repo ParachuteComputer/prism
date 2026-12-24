@@ -1,3 +1,5 @@
+.direct-bar[hidden] { display: none; }
+@media (max-width: 767px) { .direct-bar { left: 8px; right: 8px !important; bottom: 80px !important; flex-wrap: wrap; } }
 .direct-bar { position: fixed; right: 12px; bottom: 44px; z-index: 40; display: flex; gap: 10px; align-items: center; padding: 6px 10px; font-size: 12px; background: var(--bg-base); color: var(--text-primary); border: 1px solid currentColor; border-radius: 8px; }
 .direct-bar button, .direct-dialog button, .direct-sign-in button { padding: 6px 12px; min-height: 32px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; cursor: pointer; }
 .direct-bar button[data-testid="needs-review"] { font-weight: 700; border-width: 2px; }
@@ -11,6 +13,7 @@
 .direct-dialog pre { margin: 4px 0 10px; padding: 8px; white-space: pre-wrap; font: inherit; border: 1px solid; border-color: color-mix(in srgb, currentColor 30%, transparent); border-radius: 6px; }
 .direct-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .direct-sign-in { max-width: 380px; margin: 16vh auto; padding: 24px; display: grid; gap: 14px; font: 15px system-ui, sans-serif; }
+.direct-sign-in a { color: inherit; }
 .direct-sign-in h1 { margin: 0; font-size: 24px; }
 .direct-sign-in label { display: grid; gap: 4px; }
 .direct-sign-in input { padding: 8px 10px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; }

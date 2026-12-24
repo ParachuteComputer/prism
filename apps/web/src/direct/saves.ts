@@ -89,6 +89,20 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
   }
 }
 
+/**
+ * Words typed by somebody who is no longer the one signed in here: they wait under their own name.
+ * What page they were built on is no longer certain, so the send names a revision no page has: the
+ * vault then always refuses it, and the person is asked instead of anything being overwritten.
+ */
+export function park(audience: string, note: Note | undefined, id: string, mine: string): void {
+  const entry: Waiting = { key: `${id}|${crypto.randomUUID()}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
+  keep(`prism-direct:saves:${audience}`, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => !(w.note.id === id && w.base.rev === entry.base.rev)), entry] }));
+}
+/** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
+export function parkedHere(): Array<{ scope: string; count: number }> {
+  return Object.keys(localStorage).filter((k) => k.startsWith("prism-direct:saves:")).flatMap((k) => { const { waiting, reviews } = kept(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice("prism-direct:saves:".length), count }] : []; });
+}
+
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
 const later = () => { clearTimeout(again); again = setTimeout(() => void flush(), Math.min(300_000, 2_000 * 2 ** waits++)); };

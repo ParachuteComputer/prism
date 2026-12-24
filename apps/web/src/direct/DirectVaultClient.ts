@@ -1,8 +1,9 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { scope, vault } from "./hub";
+import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
-import { kept, save, unsent } from "./saves";
+import { kept, park, save, unsent } from "./saves";
 
 const PAGE = 1000; // the most one list call returns
 const at = (id: string) => `/records/${encodeURIComponent(id)}`;
@@ -44,7 +45,7 @@ async function graph(): Promise<VaultGraph> {
 }
 const patch = (id: string, body: Record<string, unknown>) => vault<Rec>("PATCH", at(id), body);
 
-export const directVaultClient: VaultClient = {
+const records: VaultClient = {
   scope,
   pageFormat: "markdown",
 
@@ -74,8 +75,10 @@ export const directVaultClient: VaultClient = {
     }
     return note ?? directVaultClient.getNote(id);
   },
-  /** `save` has already put a clash on disk; the editor asks only whether its text is safe. */
-  preserveDraft: async (id, content) => {
+  /** `save` has already put a clash on disk; the editor asks only whether its text is safe. Signed out or
+   *  somebody else in another tab: the words are kept under the name of the one who typed them. */
+  preserveDraft: async (id, content, audience) => {
+    if (audience !== scope()) return park(audience, seen.get(id), id, content);
     if (!kept().reviews.some((r) => r.note.id === id && r.mine === content)) throw new Error("This draft is not on the device.");
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
@@ -106,3 +109,4 @@ export const directVaultClient: VaultClient = {
   getVaultInfo: async () => { const { name, description } = await vault<{ name: string; description: string | null }>("GET", "/vault"); return { name, description }; },
   updateVaultDescription: async (description) => { await vault("PATCH", "/vault", { description }); return directVaultClient.getVaultInfo(); },
 };
+export const directVaultClient: VaultClient = { ...records, ...pagesOver(records) };

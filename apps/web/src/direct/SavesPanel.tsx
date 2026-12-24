@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Choice } from "@prism/core/merge3";
-import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, flushAllPendingSaves, reportPendingWrites } from "@prism/core/shell";
-import { session, signIn, signOut } from "./hub";
+import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, askConfirm, flushAllPendingSaves, reportPendingWrites, showMessage, type AccountClient } from "@prism/core/shell";
+import { scope, session, signIn, signOut } from "./hub";
 import { REFUSED, decide, dismiss, drop, kept, mergeOf, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
@@ -42,12 +42,36 @@ function Question({ review, done }: { review: Review; done: () => void }) {
   );
 }
 
-/** Who is signed in, what still waits on this device, and the questions a merge could not answer. */
-export function SavesPanel({ vault }: { vault: string }) {
+type Me = { vault: string; hub: string; scope: string };
+/** The last words typed go to the vault, or wait on this device, before the page is left. */
+const leave = (then: () => void | Promise<void>): Promise<void> => flushAllPendingSaves().then(then).catch((e: unknown) => showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : "Your last words could not be saved. Copy them first."));
+
+/** The sidebar's account menu: which vault and hub this is, and the way out. */
+export const connection = (me: Me): AccountClient => ({
+  getProfile: async () => ({ email: "", name: me.vault, avatar: null, hasPassword: false, connectedTo: `${me.vault} at ${me.hub}` }),
+  // A person's name and password are the hub's business: Settings has no Account section here.
+  updateProfile: async () => { throw new Error("Your account lives at your hub."); },
+  changePassword: async () => { throw new Error("Your account lives at your hub."); },
+  signOut: async () => {
+    let gone = false;
+    await leave(async () => {
+      const left = kept().waiting.length + kept().reviews.length;
+      if (left && !(await askConfirm({ title: "Sign out with unsent changes?", body: `${left === 1 ? "1 change has" : `${left} changes have`} not reached ${me.vault}. ${left === 1 ? "It stays" : "They stay"} on this device, and ${left === 1 ? "goes" : "go"} out when you connect again as yourself.`, confirm: "Sign out" }))) return;
+      gone = true;
+      await signOut();
+    });
+    return gone;
+  },
+});
+
+/** Shown only when there is something to say: offline, access that ended, what still waits on this
+ *  device, and the questions a merge could not answer. */
+export function SavesPanel({ me }: { me: Me }) {
   const { waiting, reviews } = useSyncExternalStore(subscribe, kept);
   const online = useSyncExternalStore((fn) => { window.addEventListener("online", fn); window.addEventListener("offline", fn); return () => { window.removeEventListener("online", fn); window.removeEventListener("offline", fn); }; }, () => navigator.onLine);
   const ended = useSyncExternalStore(subscribe, () => !!session()?.ended);
-  const [said, setSaid] = useState("");
+  // Another tab signed out, or in as somebody else: this one still shows the first person's pages.
+  const moved = useSyncExternalStore(subscribe, scope) !== me.scope;
   const dialog = useRef<HTMLDialogElement>(null);
   const stuck = waiting.filter((w) => w.problem);
   const count = reviews.length + stuck.length;
@@ -56,15 +80,12 @@ export function SavesPanel({ vault }: { vault: string }) {
   useEffect(() => { if (!count) dialog.current?.close(); }, [count]);
   return (
     <>
-      <div className="direct-bar" data-testid="direct-bar">
-        <span>{vault}</span>
+      <div className="direct-bar" data-testid="direct-bar" hidden={online && !moved && !ended && !waiting.length && !count}>
         {!online && <b>Offline</b>}
-        {ended && <button type="button" onClick={() => { const s = session()!; void signIn(s.hub, s.vault); }}>Your sign-in ended. Sign in again</button>}
+        {moved ? <span role="alert" data-testid="moved"><b>{scope() ? "Another tab connected as somebody else." : "You signed out in another tab."}</b> <button type="button" onClick={() => void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => showMessage("Your last words could not be kept. Copy them first."))}>Reload</button></span>
+          : ended && <span role="alert" data-testid="ended"><b>Your access to {me.vault} ended.</b> New words wait on this device. <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button></span>}
         {waiting.length > 0 && <b data-testid="waiting">{waiting.length} waiting to send</b>}
         {count > 0 && <button type="button" data-testid="needs-review" onClick={() => dialog.current?.showModal()}>Needs review ({count})</button>}
-        {/* The last words typed go to the vault, or wait on this device for the next sign-in. */}
-        <button type="button" onClick={() => void flushAllPendingSaves().then(signOut, () => setSaid("Your last words could not be saved. Copy them first."))}>Sign out</button>
-        <span role="alert">{said}</span>
       </div>
       <dialog ref={dialog} className="direct-dialog" aria-label="Needs review">
         {reviews.map((r) => <Question key={r.key + r.mine + r.theirs} review={r} done={() => undefined} />)}
