@@ -39,6 +39,7 @@ if (process.env.PRISM_SHOTS === "1") {
       await page.getByRole("button", { name: "Trash", exact: true }).first().click(); await shot(page, "08-trash"); await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 390, height: 844 }); await shot(page, "09-phone");
       await page.getByRole("navigation", { name: "Mobile workspace" }).getByRole("button", { name: "Notes" }).click(); await page.getByRole("button", { name: "Account menu" }).click(); await shot(page, "12-phone-account");
+      await page.keyboard.press("Escape"); await expect(page.getByRole("menu", { name: "Account" })).toHaveCount(0); await page.keyboard.press("Escape"); await expect(page.getByRole("button", { name: "Account menu" })).toHaveCount(0);
       await page.setViewportSize({ width: 1200, height: 800 });
       const held = await api.make("Garden/Held", "# Held\n\nA <span data-comment-id=\"c1\">commented</span> word.\n"); await ana.open(held.id);
       await page.setViewportSize({ width: 390, height: 844 }); await shot(page, "13-phone-read-only");

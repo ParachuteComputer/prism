@@ -18,6 +18,8 @@ export const lastPlace = () => get<{ hub: string; vault: string }>(localStorage,
 export const hubName = (hub: string) => { try { return new URL(hub).host; } catch { return hub; } };
 /** Who and where, as one string: drafts and caches of two people never mix. */
 export const scope = () => { const s = session(); return s ? `direct:${s.hub}:${s.vault}:${s.user}` : ""; };
+/** A scope as a person reads it: "garden at hub.example". The vault's name stands in it as written. */
+export const placeOf = (of: string) => { const m = /^direct:(https?:\/\/(?:\[[^\]]+\]|[^/:]+)(?::\d+)?):(.+):[^:]*$/.exec(of); return m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault"; };
 export const vaultUrl = () => { const s = session(); if (!s) throw new VaultRequestError(401, "Signed out."); return `${s.hub}/vault/${encodeURIComponent(s.vault)}`; };
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -49,16 +51,29 @@ export async function finishSignIn(): Promise<void> {
   await take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: redirect(), code_verifier: attempt.verifier });
 }
 
-async function take(who: Pick<Session, "hub" | "vault" | "clientId">, grant: Record<string, string>): Promise<Session> {
+/** The hub's own words for "this grant is over" (RFC 6749 §5.2). Any other refusal, a proxy's page or a
+ *  busy hub says nothing about it: the key is asked for again later. */
+const OVER = ["invalid_grant", "invalid_client", "unauthorized_client"];
+const good = (s: Session | null, refused?: string) => s && s.access !== refused && s.expires - 30_000 > Date.now();
+
+async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>): Promise<Session> {
   const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, ...grant }) });
-  if (!r.ok) {
-    const s = session(), later = r.status >= 500 || r.status === 408 || r.status === 429; // busy is not a refusal: the key is still good
-    if (grant.grant_type === "refresh_token" && !later && s) { localStorage.setItem(SESSION, JSON.stringify({ ...s, ended: true })); window.dispatchEvent(new Event("storage")); }
-    throw new VaultRequestError(later ? r.status : 401, "The hub did not give a key.");
+  const said = (await r.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null;
+  // Connected again, or signed out, in another tab while the hub was thinking: this answer is about a
+  // grant nobody holds any more, and touches nothing.
+  const now = session(), renewing = grant.grant_type === "refresh_token";
+  if (renewing && now?.refresh !== grant.refresh_token) {
+    const same = now && now.hub === who.hub && now.vault === who.vault && now.user === who.user; // nobody is handed another person's key
+    if (same && good(now)) return now;
+    throw new VaultRequestError(same ? 503 : 401, same ? "The key changed meanwhile." : "Signed out.");
   }
-  const t = (await r.json()) as { access_token: string; refresh_token: string; expires_in: number };
-  const claims = JSON.parse(atob(t.access_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { sub: string };
-  const next: Session = { hub: who.hub, vault: who.vault, clientId: who.clientId, access: t.access_token, refresh: t.refresh_token, expires: Date.now() + t.expires_in * 1000, user: claims.sub };
+  if (!r.ok || !said?.access_token) {
+    const over = !r.ok && OVER.includes(said?.error ?? "");
+    if (over && renewing) { localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
+    throw new VaultRequestError(over ? 401 : 503, `The hub did not give a key (${said?.error ?? r.status}).`);
+  }
+  const claims = JSON.parse(atob(said.access_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { sub: string };
+  const next: Session = { hub: who.hub, vault: who.vault, clientId: who.clientId, access: said.access_token, refresh: said.refresh_token ?? grant.refresh_token!, expires: Date.now() + said.expires_in * 1000, user: claims.sub };
   localStorage.setItem(SESSION, JSON.stringify(next));
   localStorage.setItem(LAST, JSON.stringify({ hub: next.hub, vault: next.vault }));
   return next;
@@ -66,13 +81,12 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId">, grant: Rec
 
 /** A key good for the next half minute. One tab renews at a time: a refresh token works once. */
 export async function key(refused?: string): Promise<string> {
-  const good = (s: Session | null) => s && s.access !== refused && s.expires - 30_000 > Date.now();
   const now = session();
-  if (good(now)) return now!.access;
+  if (good(now, refused)) return now!.access;
   return navigator.locks.request("prism-direct:key", async () => {
     const s = session();
     if (!s) throw new VaultRequestError(401, "Signed out.");
-    return good(s) ? s.access : (await take(s, { grant_type: "refresh_token", refresh_token: s.refresh })).access;
+    return good(s, refused) ? s.access : (await take(s, { grant_type: "refresh_token", refresh_token: s.refresh })).access;
   });
 }
 

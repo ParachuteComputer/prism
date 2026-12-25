@@ -3,7 +3,7 @@
  * and Sign out. Rendered only when the shell provides an AccountClient that can
  * sign out (web / Prism Client); without one (the legacy desktop) a plain Settings row.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CircleUser, LogOut, Settings2 } from "lucide-react";
 import { useAccount } from "../../data/Account";
 import { useUIStore } from "../../app/stores/ui";
@@ -16,12 +16,24 @@ export function AccountMenu() {
   const [connectedTo, setConnectedTo] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let live = true;
     account?.getProfile().then((p) => { if (live) { setName(p.name?.trim() || p.email || null); setConnectedTo(p.connectedTo); } }).catch(() => undefined);
     return () => { live = false; };
   }, [account]);
+
+  // It stands on the sidebar's foot: no taller than the sidebar above that (a low window, large text), then it scrolls.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const foot = menu.current?.offsetParent, side = foot?.parentElement;
+    if (!foot || !side) return;
+    const fit = () => { if (menu.current) menu.current.style.maxHeight = `${Math.max(0, foot.getBoundingClientRect().top - side.getBoundingClientRect().top - 8)}px`; };
+    const sizes = new ResizeObserver(fit); // the foot grows too, when the sync state needs a line of its own
+    fit(); sizes.observe(foot); sizes.observe(side);
+    return () => sizes.disconnect();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +74,7 @@ export function AccountMenu() {
         </button>
       </div>
       {open && (
-        <div role="menu" aria-label="Account" className="workspace-account-menu glass-elevated">
+        <div ref={menu} role="menu" aria-label="Account" className="workspace-account-menu glass-elevated">
           {connectedTo && <p role="presentation" data-testid="connected-to" className="workspace-account-place">Connected to <b>{connectedTo}</b></p>}
           <button type="button" role="menuitem" className={item} style={itemStyle}
             onClick={() => { setOpen(false); useUIStore.getState().setSettingsOpen(true); }}>

@@ -246,12 +246,13 @@ test("a hub too busy to renew the key is not a hub that ended it: the words wait
   const rec = await api.make("Who/Busy", "One.\n"); await ana.open(rec.id);
   let asked = 0;
   await ana.page.route("**/oauth/token", (r) => { asked++; return r.fulfill({ status: 429, headers: { "access-control-allow-origin": "*" }, body: "{}" }); });
-  await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)!) as object, expires: 0 })); });
-  await ana.type("One.", " Patient words.");
-  await expect(ana.page.getByTestId("waiting")).toBeVisible();
-  expect(asked).toBeGreaterThan(0);
-  await expect(ana.page.getByTestId("ended")).toHaveCount(0);
-  await ana.page.unroute("**/oauth/token");
+  try {
+    await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k)!) as object, expires: 0 })); });
+    await ana.type("One.", " Patient words.");
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await expect(ana.page.getByTestId("waiting")).toBeVisible();
+    await expect(ana.page.getByTestId("ended")).toHaveCount(0);
+  } finally { await ana.page.unroute("**/oauth/token"); }
   await until("sent without being asked", async () => (await api.stored(rec.id)).body === "One. Patient words.\n", 60_000);
 });
 

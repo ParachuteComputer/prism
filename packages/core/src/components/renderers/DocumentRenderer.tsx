@@ -2,7 +2,7 @@ import { PageSkeleton } from "../ui/Skeleton";
 import { ProjectSections } from "../ProjectSections";
 import { leafTitle } from "../../lib/pages/containerTitle";
 import { useAgentDocumentSnapshot } from "../../lib/agent/documentSnapshots";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { SelectionActions } from "./SelectionActions";
 import { useAgentClient } from "../../data/AgentClientContext";
@@ -527,9 +527,7 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
           onUpload={canUpload ? uploadCover : undefined}
         />
         <div className="document-writing-measure">
-          {unsafe && <p role="status" data-testid="read-only-reason" className="document-read-only">
-            <b>Read-only.</b> This page has {unsafe}. Pages are saved here as Markdown, which can’t hold that, so editing is off and nothing is lost.
-          </p>}
+          {unsafe && <ReadOnlyNotice why={unsafe} />}
           <PageHeader
             path={note.path}
             title={headerTitle}
@@ -613,6 +611,26 @@ export default function DocumentRenderer({ note, onMetadataChange, readOnly: hos
       )}
     </div>
   );
+}
+
+/** Why this page can't be edited. It stays in view while the page scrolls, unless it would take more
+ *  than a quarter of the pane; a heading scrolled to lands below it, whatever its height. */
+function ReadOnlyNotice({ why }: { why: string }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const el = notice.current!, pane = el.closest<HTMLElement>(".document-writing-scroll");
+    if (!pane) return;
+    const fit = () => {
+      el.toggleAttribute("data-stays", el.offsetHeight * 4 <= pane.clientHeight);
+      pane.style.setProperty("--notice-height", `${el.offsetHeight}px`);
+    };
+    const sizes = new ResizeObserver(fit);
+    fit(); sizes.observe(el); sizes.observe(pane);
+    return () => { sizes.disconnect(); pane.style.removeProperty("--notice-height"); };
+  }, []);
+  return <p ref={notice} role="status" data-testid="read-only-reason" className="document-read-only">
+    <b>Read-only.</b> This page has {why}. Pages are saved here as Markdown, which can’t hold that, so editing is off and nothing is lost.
+  </p>;
 }
 
 /**

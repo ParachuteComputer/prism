@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 import { AccountProvider, App, InvalidationSourceProvider, acceptVaultFiles, PlatformProvider, runWithoutPrismServer, VaultClientProvider, initializeSettings, setServerFetch, useAgentChatStore, type InitialTab } from "@prism/core/shell";
 import { directVaultClient } from "./DirectVaultClient";
 import { installExternalImageProxy } from "../native/externalImages";
-import { ask, finishSignIn, hubName, lastPlace, scope, session, signIn } from "./hub";
+import { ask, finishSignIn, hubName, lastPlace, placeOf, scope, session, signIn } from "./hub";
 import { liveSource } from "./live";
 import { flush, parkedHere } from "./saves";
 import { SavesPanel, connection } from "./SavesPanel";
@@ -29,7 +29,9 @@ function SignIn({ problem }: { problem?: string }) {
   const [said, setSaid] = useState(problem);
   const [busy, setBusy] = useState(false);
   const asks = new URLSearchParams(location.search), last = lastPlace();
-  const left = parkedHere().map(({ scope: s, count }) => { const m = /^direct:(.+):([^:]+):[^:]*$/.exec(s); return { count, at: m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault" }; });
+  const places = new Map<string, number>(); // one line for a vault, however many people left something for it
+  for (const p of parkedHere()) places.set(placeOf(p.scope), (places.get(placeOf(p.scope)) ?? 0) + p.count);
+  const left = [...places].map(([at, count]) => ({ at, count }));
   return (
     <form className="direct-sign-in" onSubmit={(e) => {
       e.preventDefault();
@@ -43,7 +45,7 @@ function SignIn({ problem }: { problem?: string }) {
       <label>Vault<input name="vault" required defaultValue={asks.get("vault") ?? last?.vault ?? "default"} /></label>
       <button className="direct-primary focus-ring" disabled={busy}>{busy ? "Opening your hub…" : "Connect to Parachute"}</button>
       {said && <p role="alert">{said}</p>}
-      {left.map((l) => <p key={l.at} data-testid="parked">{l.count === 1 ? "1 unsent change" : `${l.count} unsent changes`} for {l.at} {l.count === 1 ? "waits" : "wait"} on this device. Connect as the same person to send {l.count === 1 ? "it" : "them"}.</p>)}
+      {left.map((l) => <p key={l.at} data-testid="parked">{l.count === 1 ? "1 unsent change" : `${l.count} unsent changes`} for {l.at} {l.count === 1 ? "waits" : "wait"} on this device. Connect as whoever wrote {l.count === 1 ? "it" : "them"} to send {l.count === 1 ? "it" : "them"}.</p>)}
       <footer><span>Free software, AGPL-3.0</span><a className="focus-ring" href={SOURCE} target="_blank" rel="noopener noreferrer">Source code</a></footer>
     </form>
   );
