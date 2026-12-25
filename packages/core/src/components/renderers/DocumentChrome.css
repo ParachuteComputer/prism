@@ -1,9 +1,17 @@
 /* Document-only rhythm. Maps, boards, code and canvas keep their own widths. */
 .document-writing-scroll {
-  padding: 32px clamp(24px, 4vw, 60px) 80px;
+  --page-top: 32px;
+  padding: var(--page-top) clamp(24px, 4vw, 60px) 80px;
   background: var(--bg-document, var(--bg-base));
 }
 .document-writing-measure { max-width: var(--content-measure, 760px); margin: 0 auto; min-width: 0; }
+/* Why a page can't be edited: in the text column, so its edges are the title's. On a wide window it stays in view (ReadOnlyNotice). */
+.document-read-only { margin: 0 0 24px; padding: 10px 14px; color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--glass-border-strong); border-radius: var(--radius-md); font-family: var(--font-sans); font-size: var(--text-sm); line-height: 1.5; }
+.document-read-only b { color: var(--text-primary); font-weight: 600; }
+@media (min-width: 768px) {
+  .document-read-only[data-stays] { position: sticky; top: calc(-1 * var(--page-top)); z-index: 4; } /* sticky counts from inside the scroller's padding */
+  .document-writing-scroll:has(.document-read-only[data-stays]) { scroll-padding-top: calc(var(--notice-height, 0px) + 16px); }
+}
 .document-page-header { width: 100%; max-width: var(--content-measure, 760px); margin-left: auto; margin-right: auto; display: flex; flex-direction: column; gap: 0; min-width: 0; margin-bottom: 28px; }
 .document-breadcrumb { display: flex; align-items: center; gap: 7px; min-width: 0; margin-bottom: 24px; color: var(--text-muted); font-size: var(--text-caption); line-height: 1.5; }
 .document-breadcrumb-part { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 200px; }

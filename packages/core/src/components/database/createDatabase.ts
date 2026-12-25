@@ -220,8 +220,10 @@ export async function createBlankDatabase(client: VaultClient, plan: BlankDataba
   return { note, progress };
 }
 
-/** A tag name a new database may claim (the server's rule is the authority). */
-export const NEW_TAG_NAME = /^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/;
+/** A tag or type name a database may use (the server's rule is the authority). Dots are part of a
+ *  name: Parachute's own are namespaced by who defines them (`computer.parachute/task`). */
+export const NEW_TAG_NAME = /^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}$/;
+export const TAG_NAME_HINT = "Use a tag name: letters, numbers, - _ . or /.";
 
 /** The tag a name proposes: lower-case words joined by "-" ("Reading list" → "reading-list"). */
 export function tagFromName(name: string): string {
@@ -251,7 +253,7 @@ export async function mintNewTag(client: VaultClient, base: string, tries = 6): 
   let last = "";
   for (let i = 1; i <= tries; i++) {
     const tag = i === 1 ? base : `${base.slice(0, 60)}-${i}`;
-    if (!NEW_TAG_NAME.test(tag)) return { tag: null, detail: "Use a tag name: letters, numbers, - or _." };
+    if (!NEW_TAG_NAME.test(tag)) return { tag: null, detail: TAG_NAME_HINT };
     const a = await newTagAvailability(client, tag);
     if (a.available) return { tag };
     last = a.detail ?? `#${tag} is already in use`;

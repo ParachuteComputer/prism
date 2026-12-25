@@ -11,6 +11,7 @@ import { Spinner } from "../ui/Spinner";
 import { useAgentChatStore } from "../../lib/agent/chatStore";
 import { producerOf, replacedByLine, withSource, writerName, writerOf, writerTitle, type WriterInfo } from "../../lib/history/attribution";
 import { PageUpdates } from "../sharing/PageUpdates";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { PersonAvatar } from "../sharing/PersonAvatar";
 import { usePageActivity } from "../sharing/usePageActivity";
 import "./context-panels.css";
@@ -67,7 +68,8 @@ function ScopedHistory({ note }: HistoryPanelProps) {
   return (
     <section className="prism-context-history space-y-3" aria-label="Page history">
       <header><h2>Version history</h2><p>Saved versions of this page</p></header>
-      <div role="tablist" aria-label="History view" className="prism-history-tabs prism-tabs">
+      {/* Updates = comments and shares, which only a Prism Server keeps. */}
+      {hasPrismServer() && <div role="tablist" aria-label="History view" className="prism-history-tabs prism-tabs">
         {(["versions", "updates"] as const).map((id) => (
           <button
             key={id}
@@ -80,7 +82,7 @@ function ScopedHistory({ note }: HistoryPanelProps) {
             {id === "versions" ? "Versions" : "Updates"}
           </button>
         ))}
-      </div>
+      </div>}
       {tab === "updates" ? (
         <PageUpdates note={note} versions={versions} />
       ) : (<>

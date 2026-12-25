@@ -29,7 +29,9 @@ function scrollerOf(editor: Editor): HTMLElement | null {
  */
 function currentSection(editor: Editor, headings: Heading[]): number | null {
   const scroller = scrollerOf(editor);
-  const line = (scroller ? scroller.getBoundingClientRect().top : 0) + 96;
+  // A notice pinned to the top moves the line down with it (scroll-padding-top is where a heading lands).
+  const pinned = scroller ? parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0 : 0;
+  const line = (scroller ? scroller.getBoundingClientRect().top : 0) + Math.max(96, pinned + 2);
   let current: number | null = null;
   for (const heading of headings) {
     let node: Node | null = null;

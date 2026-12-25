@@ -10,9 +10,8 @@ import { readDatabaseConfig, VIEW_LABELS } from "../database/config";
 import { insertDatabaseBlock, type DatabaseInsertRequest } from "../../lib/tiptap/databaseView";
 import { NewDatabaseDialog } from "../database/NewDatabaseDialog";
 import { pageTitle } from "../../lib/pages/model";
+import { NEW_TAG_NAME, TAG_NAME_HINT } from "../database/createDatabase";
 import "./editor-blocks.css";
-
-const TAG = /^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/;
 
 /**
  * The picker behind the slash menu's database items.
@@ -68,7 +67,7 @@ export function InsertDatabaseDialog({ editor, request, hostPath, onClose }: { e
   };
   const createNew = async () => {
     const tag = value.trim();
-    if (!TAG.test(tag)) { setError("Use a tag name: letters, numbers, - or _ (for example “task”)."); return; }
+    if (!NEW_TAG_NAME.test(tag)) { setError(`${TAG_NAME_HINT} For example “task”.`); return; }
     setBusy(true); setError("");
     try {
       const made = await createInlineDatabase(client, { path: hostPath ?? null }, { tag, type: request.type });

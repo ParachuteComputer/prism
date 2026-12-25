@@ -8,7 +8,14 @@ import { saveOwnAttachment, type SaveOutcome } from "../saveFile";
 export type AttachmentKind = "file" | "pdf" | "audio" | "video";
 
 /** Where an attachment's bytes may come from: our own access-checked route, or an https URL. */
-const OWN_ATTACHMENT = /^\/api\/attachments\/[A-Za-z0-9_-]{1,64}$/;
+const SERVER_ATTACHMENT = /^\/api\/attachments\/[A-Za-z0-9_-]{1,64}$/;
+/** A file as Parachute itself writes it in a page: `/api/storage/<day>/<file>` (Core's `POST /storage/upload`). */
+const VAULT_FILE = /^\/api\/storage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/;
+let vaultFiles = false;
+/** Called once by a host that talks to Parachute itself (apps/web/src/direct): its uploads have vault
+ *  addresses. Off everywhere else — a Prism Server has no such route. */
+export function acceptVaultFiles(): void { vaultFiles = true; }
+const OWN_ATTACHMENT = { test: (src: string): boolean => SERVER_ATTACHMENT.test(src) || (vaultFiles && VAULT_FILE.test(src)) };
 
 /** The media proxy path the server hands out for third-party preview images (bookmark image/favicon). */
 const PROXIED = /^\/api\/media\/proxy\?u=[A-Za-z0-9%._~!*'()-]{1,3000}$/;
@@ -172,7 +179,7 @@ export function coverForNote(note: { metadata?: Record<string, unknown> | null; 
  * the id in the note's metadata. Only OUR attachments are valid file values.
  */
 export interface FileRef { name: string; url: string }
-const FILE_REF = /^\[([^\]\n]{1,200})\]\((\/api\/attachments\/[A-Za-z0-9_-]{1,64})\)$/;
+const FILE_REF = /^\[([^\]\n]{1,200})\]\((\/api\/(?:attachments|storage)\/[A-Za-z0-9._/-]{1,240})\)$/;
 
 export function fileRef(name: string, url: string): string {
   const clean = (name || "file").replace(/[\[\]\n\r]/g, " ").trim().slice(0, 200) || "file";
@@ -181,7 +188,7 @@ export function fileRef(name: string, url: string): string {
 export function parseFileRef(value: unknown): FileRef | null {
   if (typeof value !== "string") return null;
   const m = FILE_REF.exec(value.trim());
-  return m ? { name: m[1]!, url: m[2]! } : null;
+  return m && OWN_ATTACHMENT.test(m[2]!) ? { name: m[1]!, url: m[2]! } : null;
 }
 export function parseFileRefs(value: unknown): FileRef[] {
   return (Array.isArray(value) ? value : value == null ? [] : [value]).map(parseFileRef).filter((x): x is FileRef => !!x);

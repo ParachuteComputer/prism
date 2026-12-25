@@ -16,6 +16,7 @@
  * "unavailable" (never its title or rows); view changes save to the database
  * note only for people who may edit it (else they stay in this tab).
  */
+import { withoutExtension } from "../../lib/pages/model";
 import { LoadingRows } from "../ui/Skeleton";
 import "./database.css";
 import { lazy, Suspense } from "react";
@@ -76,7 +77,7 @@ export async function createInlineDatabase(client: Pick<VaultClient, "createNote
   const viewId = newViewId();
   const config: DatabaseConfig = { ...defaultConfig(opts.tag), views: [{ id: viewId, name: VIEW_LABELS[type], type }] };
   const title = opts.title?.trim() || `${opts.tag} database`;
-  const base = (host.path ?? "").replace(/\.[^./]+$/, "");
+  const base = withoutExtension(host.path ?? "");
   const n = await client.createNote({
     content: "",
     path: `${base ? `${base}/` : ""}${safeTitleLeaf(title)}`,

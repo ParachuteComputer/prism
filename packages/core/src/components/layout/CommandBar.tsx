@@ -18,6 +18,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useAgentAvailable } from "../../data/AgentClientContext";
 import { openAgentChat, isAskableNoteId } from "../../lib/agent/chatStore";
 import { isDesktop } from "../../lib/platform";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { useHostServices } from "../../data/HostServicesContext";
 import { useVaultClient } from "../../data/VaultClientContext";
 import { buildTransformPrompt, hostServiceErrorText, HostServiceError, runWikilinkJobToEnd, wikilinkJobSummary } from "../../lib/host/services";
@@ -221,11 +222,11 @@ export function CommandBar() {
       icon: <HomeIcon size={16} />,
       action: () => { closeCommandBar(); useUIStore.getState().openTab("home", "Home", "home" as ContentType); },
     },
-    {
+    ...(hasPrismServer() ? [{
       id: "open-inbox", label: "Open Inbox", category: "navigate" as const,
       icon: <InboxIcon size={16} />,
       action: () => { closeCommandBar(); useUIStore.getState().openTab("notifications", "Inbox", "notifications" as ContentType); },
-    },
+    }] : []),
     {
       id: "open-trash", label: "Open Trash", category: "navigate" as const,
       icon: <Trash2 size={16} />,
@@ -318,11 +319,11 @@ export function CommandBar() {
       icon: <Settings size={16} />,
       action: () => { closeCommandBar(); useUIStore.getState().setSettingsOpen(true); },
     },
-    {
+    ...(hasPrismServer() ? [{
       id: "agent-panel", label: "Open agent panel", category: "navigate" as const,
       icon: <Bot size={16} />,
       action: () => { setContextPanelTab("agent"); if (!useUIStore.getState().contextPanelOpen) toggleContextPanel(); closeCommandBar(); },
-    },
+    }] : []),
     // Server agent sessions (WP3.2) — owner + AgentClient shells only.
     ...(agentChat ? [
       {

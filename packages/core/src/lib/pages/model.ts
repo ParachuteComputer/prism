@@ -358,13 +358,15 @@ export interface CopyLinks {
   /** The copy's path for a `[[full/path]]` wikilink target, or null. */
   path?: (target: string) => string | null | undefined;
   uid?: () => string;
+  /** The body is Markdown with HTML in it (a Markdown host): clean the HTML parts, leave code blocks alone. */
+  markdown?: boolean;
 }
 /** The body of a copy: cleaned (`cleanCopyBody`) for DOCUMENT kinds only. */
 export function copyBodyOf(note: CopySubject, links: CopyLinks = {}): string {
   const body = note.content || " ";
   const kind = inferContentType({ id: "", content: "", createdAt: "", path: note.path ?? null, metadata: note.metadata ?? {}, tags: note.tags ?? [] } as never);
   if (RAW_BODY_KINDS.has(kind)) return body;
-  const cleaned = cleanCopyBody(body, links.uid, { pageId: links.pageId }) || " ";
+  const cleaned = cleanCopyBody(body, links.uid, { pageId: links.pageId, markdown: links.markdown }) || " ";
   return links.path ? repointWikilinks(cleaned, links.path) : cleaned;
 }
 /** The vault's tag canonical form (`apps/server/src/tags.ts`): leading `#`/blanks off, tail trimmed. */
@@ -510,9 +512,10 @@ export function duplicateCopy(
   return copy;
 }
 
-/** Does a page's body or metadata reference an uploaded file (`/api/attachments/<id>`)? */
+/** Does a page's body or metadata reference an uploaded file (Prism Server's or the vault's own address)? */
 export function referencesAttachments(note: { content?: string | null; metadata?: Record<string, unknown> | null }): boolean {
-  return (note.content ?? "").includes("/api/attachments/") || JSON.stringify(note.metadata ?? {}).includes("/api/attachments/");
+  const text = (note.content ?? "") + JSON.stringify(note.metadata ?? {});
+  return text.includes("/api/attachments/") || text.includes("/api/storage/");
 }
 
 /** What to tell the person after a copy's files were (not) copied; "" when all is well.
@@ -579,9 +582,10 @@ export interface DuplicateResult {
   filesFailed: number;
 }
 /** What the toast says after a duplicate: "Duplicated “X”" / "Duplicated 4 pages (1 skipped)". */
-export function duplicateSummary(title: string, r: Pick<DuplicateResult, "created" | "skipped" | "droppedTags" | "privateKept"> & { sharingKept?: number; uncleaned?: number; liveIncomplete?: boolean }): string {
+export function duplicateSummary(title: string, r: Pick<DuplicateResult, "created" | "skipped" | "droppedTags" | "privateKept"> & { rows?: number; sharingKept?: number; uncleaned?: number; liveIncomplete?: boolean }): string {
   const skipped = r.skipped ? ` (${r.skipped} skipped)` : "";
   let text = r.created > 1 || r.skipped ? `Duplicated ${r.created} ${r.created === 1 ? "page" : "pages"}${skipped}` : `Duplicated “${title}”`;
+  if (r.rows) text += `. ${r.rows === 1 ? "Its 1 row was" : `Its ${r.rows} rows were`} not copied`;
   if (r.privateKept) text += `. ${r.privateKept === 1 ? "A private page" : `${r.privateKept} private pages`} stayed private to you`;
   if (r.sharingKept) text += `. ${r.sharingKept === 1 ? "1 page" : `${r.sharingKept} pages`} kept private because ${r.sharingKept === 1 ? "it" : "they"} had ${r.sharingKept === 1 ? "its" : "their"} own sharing`;
   if (r.uncleaned) text += `. ${r.uncleaned === 1 ? "1 very large page was" : `${r.uncleaned} very large pages were`} copied as ${r.uncleaned === 1 ? "it is" : "they are"}`;

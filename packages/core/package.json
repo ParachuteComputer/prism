@@ -33,6 +33,8 @@
     "./import-export": "./src/lib/import-export/index.ts",
     "./styles/*": "./src/styles/*",
     "./messages": "./src/lib/matrix/types.ts",
+    "./page-markdown": "./src/lib/markdown/pageMarkdown.ts",
+    "./merge3": "./src/lib/sync/merge3.ts",
     "./task-lists": "./src/lib/html/taskLists.ts",
     "./projects": "./src/lib/projects/related.ts",
     "./client-errors": "./src/lib/diagnostics/clientErrors.ts"
@@ -48,6 +50,8 @@
     "entities": "^4.5.0",
     "maplibre-gl": "^6.15.0",
     "marked": "^14.1.4",
+    "node-diff3": "^4.0.0",
+    "turndown": "^7.2.5",
     "y-codemirror.next": "^0.3.5"
   }
 }

@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import "../renderers/DocumentChrome.css";
 import { isVaultNoteId } from "../../lib/noteIdentity";
 import { lazy, Suspense } from "react";
@@ -29,7 +30,7 @@ export function ContextPanel({ onClose = () => useUIStore.setState({ contextPane
   const activeTab = openTabs.find((t) => t.id === activeTabId);
   const noteId = activeTab?.noteId;
   const { data: note } = useNote(isVaultNoteId(noteId) ? noteId : null);
-  const section = contextPanelTab === "agent" || contextPanelTab === "history" ? contextPanelTab : "details";
+  const section = (contextPanelTab === "agent" && hasPrismServer()) || contextPanelTab === "history" ? contextPanelTab : "details";
 
   return (
     <div
@@ -43,7 +44,7 @@ export function ContextPanel({ onClose = () => useUIStore.setState({ contextPane
       <div className="document-companion-header">
         <Tabs
           className="document-companion-tabs"
-          tabs={PANEL_TABS}
+          tabs={hasPrismServer() ? PANEL_TABS : PANEL_TABS.filter((t) => t.id !== "agent")}
           activeTab={section}
           onChange={(id) => setContextPanelTab(id === "details" ? "metadata" : id as typeof contextPanelTab)}
         />
@@ -54,7 +55,7 @@ export function ContextPanel({ onClose = () => useUIStore.setState({ contextPane
         <Tabs tabs={DETAIL_TABS} activeTab={contextPanelTab} onChange={(id) => setContextPanelTab(id as typeof contextPanelTab)} />
       </div>}
       <div hidden={section !== "agent"} className={section === "agent" ? "flex-1 min-h-0 overflow-hidden" : "hidden"}>
-        <PanelChat />
+        {hasPrismServer() && <PanelChat />}
       </div>
       <div hidden={section === "agent"} className={section === "agent" ? "hidden" : contextPanelTab === "graph" ? "flex-1 min-h-0 overflow-hidden" : "workspace-panel-scroll flex-1 overflow-auto p-4"}>
         {contextPanelTab === "metadata" && note ? (

@@ -1,0 +1,65 @@
+import { randomBytes } from "node:crypto";
+import type { Browser, Page } from "@playwright/test";
+import type { Site } from "./site";
+import { sleep, type Person, type Stack } from "./stack";
+
+/** From the client's own connect screen through the hub's own pages, back to the app. */
+export async function connect(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
+  if (!page.url().startsWith(site.origin) || !(await page.getByRole("button", { name: "Connect to Parachute" }).count())) await page.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=${stack.vault}`);
+  await page.getByRole("button", { name: "Connect to Parachute" }).click();
+  await throughHub(page, site, who);
+}
+export async function throughHub(page: Page, site: Site, who: Person): Promise<void> {
+  const has = (q: string) => page.locator(q).count().catch(() => 0);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  for (let i = 0; i < 60; i++) {
+    await page.waitForLoadState("load").catch(() => undefined);
+    if (page.url().startsWith(site.origin)) { if (await page.getByTestId("direct-bar").count().catch(() => 0) && !(await page.getByTestId("ended").count().catch(() => 0))) return; await sleep(250); continue; }
+    if (await has('input[name="new_password"]')) { // an invited person picks their own password first
+      const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
+      await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
+      who.password = next;
+      await button("Change password").click();
+    } else if (await has('input[name="password"]')) {
+      await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
+      await button("Sign in").click();
+    } else if (await button("Approve").count().catch(() => 0)) await button("Approve").click();
+    else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await page.getByRole("link", { name: "Sign in", exact: true }).first().click();
+    await sleep(300);
+  }
+  throw new Error(`Never came back from the hub: ${page.url().split("?")[0]}`);
+}
+
+export type Someone = Awaited<ReturnType<typeof person>>;
+/** A person in their own browser, signed in, with every request it makes on record. */
+export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }) {
+  const context = await browser.newContext({ viewport }), page = await context.newPage();
+  const requests: string[] = [], errors: string[] = [];
+  context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));
+  page.on("websocket", (w) => requests.push(`WS ${w.url().split("?")[0]}`));
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await connect(page, stack, site, who);
+  const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
+  const editor = page.locator(".prose-editor");
+  return {
+    who, id, context, page, requests, errors, editor,
+    open: async (record: string) => { await page.goto(`${site.origin}/#page=${record}`); await page.reload(); await editor.waitFor(); await sleep(1500); },
+    /** Click at the end of a paragraph and type. */
+    type: async (paragraph: string, text: string) => { await editor.locator(":scope > *", { hasText: paragraph }).first().click(); await page.keyboard.press("End"); await page.keyboard.type(text, { delay: 15 }); },
+    text: async () => (await editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
+    offline: (yes: boolean) => context.setOffline(yes),
+  };
+}
+
+/** Out through the account menu at the foot of the sidebar. */
+export async function signOut(page: Page): Promise<void> { await page.getByRole("button", { name: "Account menu" }).click(); await page.getByRole("menuitem", { name: "Sign out" }).click(); }
+
+/** Wait for something to become true; says what never happened. (A hang guard, not a measurement.) */
+export async function until<T>(what: string, fn: () => T | Promise<T>, ms = 20_000): Promise<T> {
+  let last: unknown;
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    try { const now = await fn(); if (now) return now; last = now; } catch (e) { last = e; }
+    await sleep(100);
+  }
+  throw new Error(`Never happened: ${what} (last: ${last instanceof Error ? last.message : JSON.stringify(last)})`);
+}

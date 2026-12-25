@@ -1,5 +1,34 @@
 # Prism Web
 
+Two entries share this folder: Prism's own web app (`index.html`, needs a Prism Server; below) and the
+**direct client** (`direct.html`, `src/direct`), which needs only a Parachute hub.
+
+## The direct client
+
+```bash
+npm run build:direct -w @prism/web    # → dist-direct/, static files; direct.html is the page
+PARACHUTE_CORE=<parachute-core checkout, 0.9.1+, `bun install` done> \
+  npm run test:direct -w @prism/web   # real browser, real throwaway hub and vault
+```
+
+`npm run demo:direct -w @prism/web` starts the same throwaway vault for you to try by hand.
+`BUN=<path>` and `CHROMIUM=<path>` choose the programs; `VITE_PRISM_SOURCE_URL` at build time is the
+"Source code" link (AGPL §13: name yours if you serve a changed copy).
+
+| File | What it does |
+|---|---|
+| `hub.ts` | sign-in at the hub (OAuth, PKCE), the key and its renewal, every call to the vault |
+| `DirectVaultClient.ts`, `records.ts` | the shared `VaultClient` over `/api/records` |
+| `pages.ts` | history and restore, move, duplicate, Trash, files |
+| `saves.ts`, `SavesPanel.tsx` | offline edits, paragraph merge, "Needs review", access that ended |
+| `live.ts` | the vault's live socket |
+
+- **Trash is a tag** (`prism-trashed`), as in Prism with a server: Parachute's own delete removes a page's files at once.
+- **Pages are Markdown.** What Markdown can't hold opens read-only with the reason (`unsafePage` in `packages/core/src/lib/markdown/pageMarkdown.ts`).
+- **What needs a Prism Server is left out**, not disabled: shared screens ask `hasPrismServer()` (`packages/core/src/lib/host/prismServer.ts`).
+
+## The web app with a Prism Server
+
 A static, installable **PWA** that mounts the same `@prism/core` UI as the Tauri
 desktop app and talks directly to a Parachute vault over HTTP. Edit your vault
 from any browser (mobile included); share read-only note links.

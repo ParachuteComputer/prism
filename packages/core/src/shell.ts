@@ -57,6 +57,7 @@ export { sanitizeHtml } from "./lib/html/sanitize";
 
 // Data-source seam — the boundary every host shell implements.
 export { VaultClientProvider, useVaultClient } from "./data/VaultClientContext";
+export { discardPendingSaves, editorSaveState, flushAllPendingSaves, flushPendingSaves, hasUnsentTyping } from "./app/hooks/useAutoSave";
 export type {
   VaultClient,
   PersonSummary,
@@ -95,6 +96,7 @@ export type { GraphNode, GraphLink, GraphData } from "./components/layout/GraphC
 // Collab sharing seam — host shells inject how share links are minted.
 export { CollabSharingProvider, useCollabSharing, useVaultChangeSignal } from "./data/CollabSharing";
 export { AccountProvider, useAccount } from "./data/Account";
+export { runWithoutPrismServer } from "./lib/host/prismServer";
 export { PushProvider, usePush } from "./data/PushNotifications";
 // Native shell section in Settings → Account (WP5: the iOS app's lock + server). No editor code.
 export { ShellSettingsProvider } from "./data/ShellSettings";
@@ -151,7 +153,7 @@ export { PageHeader, PageProperties, FontSwitch, renamePath } from "./components
 export type { ContentFont } from "./components/renderers/DocumentChrome";
 // Media, embeds, covers (wave 2B): page cover, attachment/cover helpers, embed allowlist.
 export { PageCover, CoverPicker } from "./components/renderers/PageCover";
-export { parseCover, coverPatch, coverForNote, gradientCss, COVER_GRADIENTS, safeMediaSrc, isOwnAttachment, attachmentKind, formatBytes, MAX_IMAGE_BYTES, MAX_FILE_BYTES } from "./lib/media/attachments";
+export { parseCover, coverPatch, coverForNote, gradientCss, COVER_GRADIENTS, safeMediaSrc, isOwnAttachment, acceptVaultFiles, attachmentKind, formatBytes, MAX_IMAGE_BYTES, MAX_FILE_BYTES } from "./lib/media/attachments";
 export type { PageCover as PageCoverValue, AttachmentKind } from "./lib/media/attachments";
 export { embedFor, isAllowedFrameSrc, safeWebUrl, EMBED_FRAME_ORIGINS, EMBED_FRAME_SOURCES, EMBED_SANDBOX } from "./lib/media/embeds";
 export type { EmbedTarget, EmbedProvider } from "./lib/media/embeds";

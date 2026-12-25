@@ -1,0 +1,27 @@
+/** The built client over a scripted hub and an empty vault: for what a real hub cannot be made to answer. */
+import type { Page } from "@playwright/test";
+import type { Site } from "./site";
+
+const HUB = "https://hub.example", KEY = "prism-direct:session";
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+export const jwt = (sub: string) => `x.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.x`;
+export const held = (more: object = {}) => ({ hub: HUB, vault: "garden", clientId: "c1", access: jwt("ana"), refresh: "r1", expires: 0, user: "ana", ...more });
+type Kept = ReturnType<typeof held> & { ended?: boolean };
+export const stored = (page: Page) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? "null") as Kept | null, KEY);
+export const put = (page: Page, s: object | null) => page.evaluate(([k, v]) => { if (v) localStorage.setItem(k!, v); else localStorage.removeItem(k!); }, [KEY, s && JSON.stringify(s)] as const);
+export interface Answer { status: number; body: string }
+
+/** The connected app with a good key, over a vault that answers every read with an empty list. `token` decides each renewal. */
+export async function connected(page: Page, site: Site, token: () => Promise<Answer>, who: object = {}): Promise<string[]> {
+  const keys: string[] = [];
+  await page.route((url) => url.origin !== site.origin, async (r) => {
+    if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
+    if (new URL(r.request().url()).pathname === "/oauth/token") return r.fulfill({ headers: CORS, contentType: "application/json", ...(await token()) });
+    keys.push(r.request().headers().authorization ?? "");
+    return r.fulfill({ status: 200, headers: CORS, contentType: "application/json", body: new URL(r.request().url()).searchParams.has("cursor") ? '{"records":[],"next_cursor":""}' : "[]" });
+  });
+  await page.addInitScript(([k, v]) => { if (!sessionStorage.getItem("seeded")) { sessionStorage.setItem("seeded", "1"); localStorage.setItem(k!, v!); } }, [KEY, JSON.stringify(held({ expires: Date.now() + 3_600_000, ...who }))] as const);
+  await page.goto(site.origin);
+  await page.getByRole("button", { name: "Account menu" }).or(page.getByTestId("direct-bar")).first().waitFor({ state: "attached" });
+  return keys;
+}

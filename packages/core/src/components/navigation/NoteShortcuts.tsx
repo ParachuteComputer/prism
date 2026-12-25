@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { VaultClient } from "../../data/VaultClient";
+import { VaultRequestError, type VaultClient } from "../../data/VaultClient";
 import { useVaultClient } from "../../data/VaultClientContext";
 import { usePlatform } from "../../data/Platform";
 import { useAgentChatStore } from "../../lib/agent/chatStore";
@@ -319,7 +319,8 @@ function useScopedShortcuts(scopeArg: string | null, enabled: boolean): Shortcut
       const next = moveWithin(prior.favorites, id, index, materialize(prior.favorites).map((f) => f.id));
       if (next !== prior.favorites) save({ ...prior, favorites: next });
     },
-    unavailable: queries.some(query => query.isError), retry: () => { for (const query of queries) void query.refetch(); },
+    // A page that is gone is simply not listed: only a page that could not be CHECKED is worth a retry.
+    unavailable: queries.some(query => query.isError && !(query.error instanceof VaultRequestError && (query.error.status === 404 || query.error.status === 410))), retry: () => { for (const query of queries) void query.refetch(); },
     recoverable: !record.legacyHandled && !!(old.favorites.length || old.recents.length), recovering, recover: () => { void recover(); },
     dismissRecovery: () => { recoveryGeneration.current++; setRecovering(false); save({ ...recordRef.current, legacyHandled: true }); }, storageUnavailable, recoveryMessage,
   } : NO_SHORTCUTS;

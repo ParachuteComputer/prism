@@ -43,6 +43,7 @@ import { useNoteShortcuts } from "../navigation/NoteShortcuts";
 import { isVaultNoteId } from "../../lib/noteIdentity";
 import { TEMPLATE_TAG, isLocked, isTrashed, pageStyleOf, protectionReason } from "../../lib/pages/model";
 import { useViewerIsGuest } from "../sharing/SharedWithMe";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { useHostServices } from "../../data/HostServicesContext";
 import { useDocumentSnapshots } from "../../lib/agent/documentSnapshots";
 import { pageAgentReady, requestPageAgent, type PageAgentKind } from "../../lib/agent/pageActions";
@@ -267,7 +268,7 @@ export function usePageMenuItems(
       detail: protectedReason ?? undefined,
       onClick: run(() => void actions.trash(page)),
     },
-    ...(opts.sheet
+    ...(opts.sheet && hasPrismServer()
       ? [{
           id: "agent",
           label: "Agent",

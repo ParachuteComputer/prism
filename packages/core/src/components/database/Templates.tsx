@@ -8,6 +8,7 @@
  * with. The database note lists them in `prism_database.templates` (+ an
  * optional `defaultTemplate` that plain "+ New" uses).
  */
+import { withoutExtension } from "../../lib/pages/model";
 import { LoadingRows } from "../ui/Skeleton";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,9 +30,12 @@ import { newViewId, TEMPLATE_FOR_KEY, TEMPLATE_PROPS_KEY, type DatabaseConfig, t
  */
 export function isTemplateFor(tpl: Pick<Note, "path" | "metadata"> | null | undefined, db: Pick<Note, "id" | "path">): boolean {
   if (!tpl || tpl.metadata?.[TEMPLATE_FOR_KEY] !== db.id) return false;
-  const base = (db.path ?? "").replace(/\.[^./]+$/, "");
-  const prefix = `${base ? `${base}/` : ""}Templates/`;
-  return !!tpl.path && tpl.path.startsWith(prefix) && !tpl.path.slice(prefix.length).split("/").some((seg) => seg === ".." || seg === ".");
+  const path = db.path ?? "";
+  // The second: where templates of a database named like "Plan v1.5" were put before its whole name counted.
+  return [withoutExtension(path), path.replace(/\.[^./]+$/, "")].some((base) => {
+    const prefix = `${base ? `${base}/` : ""}Templates/`;
+    return !!tpl.path && tpl.path.startsWith(prefix) && !tpl.path.slice(prefix.length).split("/").some((seg) => seg === ".." || seg === ".");
+  });
 }
 
 /** The property values a template gives a new row (only real property keys). */
@@ -154,7 +158,7 @@ export function TemplateEditor({ template, db, props, onRename, onOpenBody, onCl
 
 /** Create a template note for `db` and return its config entry. */
 export async function createTemplateNote(client: { createNote: (p: { content: string; path?: string; tags?: string[]; metadata?: Record<string, unknown> }) => Promise<Note> }, db: Pick<Note, "id" | "path">, name: string): Promise<DatabaseTemplate> {
-  const base = (db.path ?? "").replace(/\.[^./]+$/, "");
+  const base = withoutExtension(db.path ?? "");
   const leaf = safeTitleLeaf(name, 80);
   const n = await client.createNote({
     content: "",

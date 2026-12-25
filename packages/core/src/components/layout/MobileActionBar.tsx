@@ -31,6 +31,7 @@ import { useQuickCreatePage } from "../../lib/pages/quickCreate";
 import { useUnreadCount } from "../../lib/notifications/hooks";
 import { Settings } from "./Settings";
 import { FontSwitch } from "../renderers/DocumentChrome";
+import { hasPrismServer } from "../../lib/host/prismServer";
 import { useAgentAvailable } from "../../data/AgentClientContext";
 import { openAgentChat, isAskableNoteId } from "../../lib/agent/chatStore";
 
@@ -88,7 +89,8 @@ export function MobileActionBar() {
   };
   const inbox = useUnreadCount();
   // "Your sidebar" decides this on a phone too: a destination hidden there is not offered here.
-  const showMessages = useNavigationPreferences().value.placement.messages !== "hidden";
+  const messagesPlaced = useNavigationPreferences().value.placement.messages !== "hidden";
+  const showMessages = messagesPlaced && hasPrismServer();
   const moreItems: SheetItem[] = [
     ...(inbox.available && showMessages ? [{ icon: <MessageSquare size={20} />, label: "Messages", onClick: openMessages }] : []),
     {
@@ -145,7 +147,7 @@ export function MobileActionBar() {
             },
           } as SheetItem,
         ]
-      : [
+      : !hasPrismServer() ? [] : [
           {
             icon: <Bot size={20} />,
             label: "Ask the agent",
@@ -224,13 +226,13 @@ export function MobileActionBar() {
         <MobileButton label="Search" onClick={openCommandBar}>
           <Search size={20} />
         </MobileButton>
-        <MobileButton
+        {hasPrismServer() && <MobileButton
           label="Agent"
           active={contextPanelOpen && contextPanelTab === "agent"}
           onClick={() => openPanel("agent")}
         >
           <Bot size={20} />
-        </MobileButton>
+        </MobileButton>}
         <MobileButton
           buttonRef={moreButton}
           label="More"
