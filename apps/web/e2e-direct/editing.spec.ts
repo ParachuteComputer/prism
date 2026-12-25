@@ -229,8 +229,8 @@ const answer = (r: Route, status: number, body = "{}") => r.fulfill({ status, he
 test("15. a page the vault can't take holds up no other; a senseless answer is tried again", async () => {
   const a = await make("Garden/Broken", "One.\n"), b = await make("Garden/Fine", "One.\n");
   await ben.open(a.id); await ben.offline(true); await ben.type("One.", " A."); await until("A waits", () => ben.page.getByTestId("waiting").count());
-  await ben.offline(false); let broken = true, odd = 0;
-  await patches(ben, (r) => (r.request().url().includes(a.id) && broken ? (odd++ % 2 ? answer(r, 500) : answer(r, 200, "<html>Log in to the wifi</html>")) : r.continue()));
+  let broken = true, odd = 0;
+  await patches(ben, (r) => (r.request().url().includes(a.id) && broken ? (odd++ % 2 ? answer(r, 500) : answer(r, 200, "<html>Log in to the wifi</html>")) : r.continue())); await ben.offline(false);
   await ben.open(b.id); await ben.type("One.", " B.");
   await until("B stored", async () => (await stored(b.id)).body === "One. B.\n"); assert.equal((await stored(a.id)).body, "One.\n");
   await until("tried again", () => odd > 2, 30000); broken = false;

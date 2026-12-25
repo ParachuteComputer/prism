@@ -299,8 +299,9 @@ test("two tabs left behind by a sign-out each keep their own words for the same 
 
 test("signing out with words that can't be sent asks first, and leaves no key and no page text of others behind", async () => {
   const rec = await api.make("Who/Out", "One.\n"); await ana.open(rec.id);
-  await ana.offline(true); await ana.type("One.", " Offline words."); await until("waiting", () => ana.page.getByTestId("waiting").count()); await ana.offline(false);
+  await ana.offline(true); await ana.type("One.", " Offline words."); await until("waiting", () => ana.page.getByTestId("waiting").count());
   await ana.page.route("**/api/records/*", (r) => (r.request().method() === "PATCH" ? r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "{}" }) : r.continue()));
+  await ana.offline(false); // only now: the words go out the moment there is a connection
   await signOut(ana.page);
   const ask = ana.page.getByRole("alertdialog"); await expect(ask).toContainText("1 change has not reached garden.");
   await ask.getByRole("button", { name: "Sign out" }).click();
