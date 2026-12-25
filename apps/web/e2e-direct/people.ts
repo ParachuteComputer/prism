@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Locator, Page } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
@@ -14,6 +14,12 @@ const inside = (page: Page, site: Site) => page.evaluate((origin) => location.or
 export async function throughHub(page: Page, site: Site, who: Person): Promise<void> {
   const has = (q: string) => page.locator(q).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  /** Press, then wait until that page is really gone: a form answered twice waits for boxes that never come back. */
+  const press = async (what: Locator) => {
+    await page.evaluate(() => { document.documentElement.dataset.answered = "yes"; });
+    await what.click();
+    await page.waitForFunction(() => !document.documentElement.dataset.answered);
+  };
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
     if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
@@ -21,13 +27,13 @@ export async function throughHub(page: Page, site: Site, who: Person): Promise<v
       const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
       await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
       who.password = next;
-      await button("Change password").click();
+      await press(button("Change password"));
     } else if (await has('input[name="password"]')) {
       await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
-      await button("Sign in").click();
-    } else if (await button("Approve").count().catch(() => 0)) await button("Approve").click();
-    else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await page.getByRole("link", { name: "Sign in", exact: true }).first().click();
-    await sleep(300);
+      await press(button("Sign in"));
+    } else if (await button("Approve").count().catch(() => 0)) await press(button("Approve"));
+    else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await press(page.getByRole("link", { name: "Sign in", exact: true }).first());
+    else await sleep(300);
   }
   throw new Error(`Never came back from the hub: ${page.url().split("?")[0]}`);
 }
