@@ -30,6 +30,7 @@ jobs:
   #   pull_request run skips everything: that exact code was just tested.
   # - Browser fixtures run only when their inputs change: they start only the web app (vite
   #   --mode fixture) and import apps/web, packages/core and apps/server/test/fixtures/parity-blocks.
+  #   The direct client's suite follows the same switch: it is built from apps/web and packages/core.
   #   Editing this workflow does not count, so CI-only changes don't pay ~220 browser minutes.
   # Anything it can't determine (manual runs, a new branch, an API error, a >300-file compare)
   # falls back to running everything.
@@ -184,9 +185,11 @@ jobs:
       - run: npm ci
       - name: Get the pinned Parachute
         run: |
+          pin="$(cat apps/web/e2e-direct/parachute-core.ref)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "parachute-core.ref must hold one full commit id"; exit 1; }
           core="$RUNNER_TEMP/parachute-core"
           git init -q "$core" && cd "$core"
-          git fetch -q --depth 1 https://github.com/ParachuteComputer/parachute-core "$(cat "$GITHUB_WORKSPACE/apps/web/e2e-direct/parachute-core.ref")"
+          git fetch -q --depth 1 https://github.com/ParachuteComputer/parachute-core "$pin"
           git checkout -q FETCH_HEAD
           bun install --frozen-lockfile
           echo "PARACHUTE_CORE=$core" >> "$GITHUB_ENV"

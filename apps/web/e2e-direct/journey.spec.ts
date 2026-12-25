@@ -34,12 +34,15 @@ test("offline edit, page loaded again: the words are sent, once, and are on scre
   await ana.page.screenshot({ path: info.outputPath("offline.png") });
   await ana.page.goto("about:blank"); await ana.offline(false); // the page is gone before the connection is back
   expect((await api.stored(rec.id)).body).toBe("One.\n");
+  const before = ana.requests.length;
   await ana.page.goto(`${site.origin}/#page=${rec.id}`);
   await until("sent after loading again", async () => (await api.stored(rec.id)).body === "One. Two.\n");
   await expect(ana.editor).toContainText("One. Two.");
   await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
-  const { updatedAt } = await api.stored(rec.id); await sleep(3000);
-  expect(await api.stored(rec.id)).toMatchObject({ body: "One. Two.\n", updatedAt });
+  await sleep(3000); // longer than autosave waits
+  expect(ana.requests.slice(before).filter((r) => r.startsWith("PATCH "))).toHaveLength(1);
+  expect((await api.stored(rec.id)).body).toBe("One. Two.\n");
+  expect(ana.errors).toEqual([]);
   await ana.page.screenshot({ path: info.outputPath("sent.png") });
   await ana.context.close();
 });

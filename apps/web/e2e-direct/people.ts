@@ -33,7 +33,7 @@ export async function throughHub(page: Page, site: Site, who: Person): Promise<v
 }
 
 /** WebKit writes this console line, which Playwright counts as a page error, for every fetch to another
- *  origin that ends unanswered: the page was left meanwhile, or a test cut the connection. Nothing was
+ *  origin that comes to nothing: the page was left meanwhile, or a test cut the connection. Nothing was
  *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
 const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
 
@@ -48,7 +48,8 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
   await context.exposeBinding("pageThrew", (_from, what: string) => { errors.push(what); });
   await context.addInitScript(() => {
     const tell = (what: unknown) => void (window as never as { pageThrew(w: string): Promise<void> }).pageThrew(String(what)).catch(() => {});
-    addEventListener("error", (e) => { if (e instanceof ErrorEvent) tell(e.error ?? e.message); });
+    // "ResizeObserver loop…" is a browser's notice, not an error (clientErrors.ts in packages/core leaves it out too).
+    addEventListener("error", (e) => { if (e instanceof ErrorEvent && !e.message.startsWith("ResizeObserver loop")) tell(e.error ?? e.message); });
     addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
   });
   page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
