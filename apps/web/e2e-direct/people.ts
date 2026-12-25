@@ -9,12 +9,14 @@ export async function connect(page: Page, stack: Stack, site: Site, who: Person)
   await page.getByRole("button", { name: "Connect to Parachute" }).click();
   await throughHub(page, site, who);
 }
+/** Connected, asked of one document in one go: two questions could be answered by the page being left and the hub's. */
+const inside = (page: Page, site: Site) => page.evaluate((origin) => location.origin === origin && !!document.querySelector('[data-testid="direct-bar"]') && !document.querySelector('[data-testid="ended"]'), site.origin).catch(() => false);
 export async function throughHub(page: Page, site: Site, who: Person): Promise<void> {
   const has = (q: string) => page.locator(q).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
-    if (page.url().startsWith(site.origin)) { if (await page.getByTestId("direct-bar").count().catch(() => 0) && !(await page.getByTestId("ended").count().catch(() => 0))) return; await sleep(250); continue; }
+    if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
       const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
       await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
