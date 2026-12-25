@@ -15,6 +15,11 @@ PARACHUTE_CORE=<parachute-core checkout, 0.9.1+, `bun install` done> \
 `BUN=<path>` and `CHROMIUM=<path>` choose the programs; `VITE_PRISM_SOURCE_URL` at build time is the
 "Source code" link (AGPL §13: name yours if you serve a changed copy).
 
+CI runs the same suite on every pull request that touches the web app or `packages/core`, in Chromium and in
+WebKit (Safari's engine), against the parachute-core commit in `e2e-direct/parachute-core.ref`; change that file
+to test against a newer one. `-- --project=webkit` runs WebKit by hand, where Playwright's build starts.
+Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgrounding need a real one.
+
 | File | What it does |
 |---|---|
 | `hub.ts` | sign-in at the hub (OAuth, PKCE), the key and its renewal, every call to the vault |

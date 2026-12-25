@@ -30,6 +30,11 @@ export async function throughHub(page: Page, site: Site, who: Person): Promise<v
   throw new Error(`Never came back from the hub: ${page.url().split("?")[0]}`);
 }
 
+/** WebKit writes this console line, which Playwright counts as a page error, for every fetch to another
+ *  origin that ends unanswered: the page was left meanwhile, or a test cut the connection. Nothing was
+ *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
+const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
+
 export type Someone = Awaited<ReturnType<typeof person>>;
 /** A person in their own browser, signed in, with every request it makes on record. */
 export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }) {
@@ -37,7 +42,14 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
   const requests: string[] = [], errors: string[] = [];
   context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));
   page.on("websocket", (w) => requests.push(`WS ${w.url().split("?")[0]}`));
-  page.on("pageerror", (e) => errors.push(String(e)));
+  // What the page itself threw, told by the page, the same way in every engine.
+  await context.exposeBinding("pageThrew", (_from, what: string) => { errors.push(what); });
+  await context.addInitScript(() => {
+    const tell = (what: unknown) => void (window as never as { pageThrew(w: string): Promise<void> }).pageThrew(String(what)).catch(() => {});
+    addEventListener("error", (e) => { if (e instanceof ErrorEvent) tell(e.error ?? e.message); });
+    addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
+  });
+  page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
   await connect(page, stack, site, who);
   const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
   const editor = page.locator(".prose-editor");
