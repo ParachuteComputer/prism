@@ -4,7 +4,7 @@
  * https://www.w3.org/TR/annotation-model/#text-quote-selector
  *
  * From Parachute's own `packages/doc-schema/src/anchors.ts` (ParachuteComputer/parachute-surface, AGPL-3.0),
- * so a comment written here is found by Parachute's apps too.
+ * so a comment written here is found by Parachute's apps too. Changed here: which of several places wins.
  */
 import type { Node } from "@tiptap/pm/model";
 
@@ -92,31 +92,27 @@ export function createTextQuoteSelector(
   return selector;
 }
 
+/** How many characters two texts share, from the start or (`end`) from the end. */
+function shared(a: string, b: string, end = false): number {
+  let n = 0;
+  while (n < a.length && n < b.length && (end ? a[a.length - 1 - n] === b[b.length - 1 - n] : a[n] === b[n])) n++;
+  return n;
+}
+
 /**
- * Resolve a selector back to ProseMirror positions. Multiple occurrences of
- * `exact` are disambiguated by prefix/suffix context (both > prefix > suffix
- * > first occurrence). Returns null when `exact` does not occur.
+ * Resolve a selector back to ProseMirror positions. Of several places with the same words, the one
+ * whose surroundings share the most characters with the ones on record wins (Parachute's own code
+ * asks for the whole context, so an edit nearby would send it to the first place). `near`: how many it
+ * shares. Returns null when `exact` does not occur.
  */
-export function resolveTextQuoteSelector(
-  doc: Node,
-  selector: TextQuoteSelector,
-): { from: number; to: number } | null {
-  if (!selector.exact) return null;
+export function resolveTextQuoteSelector(doc: Node, { exact, prefix = "", suffix = "" }: TextQuoteSelector): { from: number; to: number; near: number } | null {
+  if (!exact) return null;
   const { text, toPos } = buildTextIndex(doc);
-  let best: { start: number; score: number } | null = null;
-  let at = text.indexOf(selector.exact);
-  while (at !== -1) {
-    let score = 0;
-    if (selector.prefix && text.slice(0, at).endsWith(selector.prefix)) score += 2;
-    if (selector.suffix && text.slice(at + selector.exact.length).startsWith(selector.suffix)) {
-      score += 1;
-    }
-    if (!best || score > best.score) best = { start: at, score };
-    at = text.indexOf(selector.exact, at + 1);
+  let start = -1, near = -1;
+  for (let at = text.indexOf(exact); at !== -1; at = text.indexOf(exact, at + 1)) {
+    const end = at + exact.length, n = shared(prefix, text.slice(Math.max(0, at - prefix.length), at), true) + shared(suffix, text.slice(end, end + suffix.length));
+    if (n > near) { start = at; near = n; }
   }
-  if (!best) return null;
-  const startPos = toPos[best.start];
-  const endPos = toPos[best.start + selector.exact.length - 1];
-  if (startPos === undefined || endPos === undefined) return null;
-  return { from: startPos, to: endPos + 1 };
+  const from = toPos[start], last = toPos[start + exact.length - 1];
+  return from === undefined || last === undefined ? null : { from, to: last + 1, near };
 }

@@ -113,6 +113,28 @@ test("accepting changes the words and nothing beside them: over a line end, in a
   expect(await ana.page.evaluate((id) => (window as never as { prismClient: import("@prism/core/shell").VaultClient }).prismClient.getLinks(id), rec.id)).toEqual([]);
 });
 
+test("a suggestion finds its own words again, and never the same words elsewhere", async () => {
+  const body = "We grow beans.\n\nFirst dig, then rake it over, and last of all sow the beans.\n"; let rec = await api.make("Talk/Again", body); await ana.open(rec.id);
+  await suggest(rec.id, "the beans", "the kale\n", "First dig, then rake it over, and last of all sow ".slice(-32), "."); await expect(marked(ana)).toHaveText("the beans", { timeout: 20_000 });
+  // Half of it goes and comes back.
+  await pick(ana, "First dig", "beans"); await ana.page.keyboard.press("Delete"); await expect(marked(ana)).not.toHaveText("the beans"); await ana.page.keyboard.press("Control+z"); await expect(marked(ana)).toHaveText("the beans");
+  await ana.page.getByRole("button", { name: "Comments (1 open)" }).click(); const accept = ana.page.getByRole("button", { name: "Accept", exact: true });
+  // The page is left while Accept is on its way: the suggestion is open again, not lost.
+  let go = () => undefined as void; const wait = new Promise<void>((r) => { go = r; });
+  await ana.page.route("**/records/**", async (route) => { if (route.request().method() === "PATCH" && (route.request().postData() ?? "").includes("accepted")) await wait; await route.continue(); });
+  const [before] = await about(rec.id); await accept.click();
+  await ana.page.getByRole("button", { name: "Home", exact: true }).first().click(); await expect(ana.editor).toHaveCount(0); go();
+  await until("open again", async () => { const [now] = await about(rec.id); return now!.updatedAt !== before!.updatedAt && now!.fields.status === "open"; });
+  await ana.page.unroute("**/records/**"); expect((await api.stored(rec.id)).body).toBe(body);
+  await ana.open(rec.id); if (!(await accept.count())) await ana.page.getByRole("button", { name: "Comments (1 open)" }).click();
+  await accept.click(); await until("the words, and no stray line end", async () => (await api.stored(rec.id)).body === body.replace("the beans", "the kale"));
+  // Its sentence is gone; another ends in the same word.
+  rec = await api.make("Talk/Elsewhere", "We grow beans.\n"); await suggest(rec.id, "beans", "kale", "then rake it over, last of all sow ", "."); await ana.open(rec.id);
+  await expect(ana.page.getByRole("button", { name: "Comments (1 open)" })).toBeVisible({ timeout: 20_000 }); await expect(marked(ana)).toHaveCount(0);
+  if (!(await accept.count())) await ana.page.getByRole("button", { name: "Comments (1 open)" }).click();
+  await accept.click(); await expect(ana.page.getByRole("alert").filter({ hasText: "have changed since" })).toBeVisible(); expect((await about(rec.id))[0]!.fields.status).toBe("open");
+});
+
 test("comments are no pages: not in the tree, lists, search or tags; and a page deleted for good takes them along", async () => {
   const rec = await api.make("Talk/Gone", "Dig here.\n");
   await api.call("POST", "/records", { body: "Zebrawood note.", tags: ["prism-comment"], fields: { page: rec.id } });

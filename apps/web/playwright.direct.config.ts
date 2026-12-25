@@ -11,7 +11,8 @@ export default defineConfig({
   outputDir: "./test-results/direct",
   workers: 1,
   fullyParallel: false,
-  timeout: 120_000,
+  timeout: 240_000, // hang guards, not measurements: the machine may be busy
+  expect: { timeout: 30_000 },
   reporter: "list",
   use: { actionTimeout: 30_000, launchOptions: process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {} },
 });

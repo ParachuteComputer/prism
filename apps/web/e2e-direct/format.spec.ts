@@ -69,12 +69,13 @@ test("what shows nowhere on the page survives an edit beside it", async () => {
 });
 test("front matter goes back to the top, whatever is put above it, and a second one is kept", async () => {
   const body = "---\ntitle: Beds\n---\n\n# Beds\n\nPeas and *beans*.\n\n[f]: https://example.org/fence\n";
-  const [moved, twice] = await page.evaluate((body) => {
+  const [moved, twice, pasted] = await page.evaluate((body) => {
     const { readPage, writePage, reopened } = (window as never as { codec: Codec }).codec, html = reopened(readPage(body)), box = /<div[^>]*data-type="kept".*?<\/div>/s.exec(html)![0];
-    return [writePage(`<p>New.</p>${html}`, body), writePage(html + box, body)];
+    return [writePage(`<p>New.</p>${html}`, body), writePage(html + box, body), writePage(box.replace("title: Beds", "title: Other") + html, body)];
   }, body);
   expect(moved).toBe(body.replace("# Beds", "New.\n\n# Beds"));
   expect(twice!.startsWith(body.trimEnd().split("\n\n[f]")[0]!)).toBe(true); expect(twice).toContain("[f]: https://example.org/fence"); expect(twice).not.toContain("data-again");
+  expect(pasted!.startsWith("---\ntitle: Beds\n---\n")).toBe(true); expect(pasted).toContain("title: Other");
   expect((await trip(twice!)).parts).toEqual(["front matter", "front matter"]);
 });
 test("an HTML page: words that look like tags stay words", async () => {

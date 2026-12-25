@@ -50,6 +50,8 @@ success ✅, question ❓, failure ❌, danger ⚡, bug 🐛, example 🧪, quot
   text as it stood, word by word, so `* bullets`, `_italic_` and tight tables stay (`writePage`).
 - Every block is read back before it is accepted. One that would come back different is written with more escaping, then with
   tags, then as one line of HTML. So a save can restyle a block, but not drop anything.
+- Front matter is always first: put something above it and it goes back to the top. A second one, pasted from another page, is
+  kept as a line of HTML.
 - Windows line ends stay Windows line ends. A file that mixes both gets plain ones at its first edit.
 
 ## What the editor has no block for
@@ -79,7 +81,9 @@ fields  page         the page's id
 
 The place is found by the quoted words and the 32 characters around them (the W3C selector; the code is Parachute's own,
 `lib/comments/anchors.ts`), so it survives edits and other programs. If the words are gone, the comment stays in the list
-without a place. **Accept** puts the words in only while the quoted ones still stand there. The records are left out of the
+without a place. **Accept** marks the record
+first and then changes only the words that differ. It refuses when the quoted words are gone or stand somewhere else (fewer
+than 8 characters around them match), and when the change is more than words: a chip, a locked part, a second paragraph. The records are left out of the
 tree, lists, search and tags, and go when the page is deleted for good. Who wrote one is the vault's own stamp, not a field.
 
 ## Limits

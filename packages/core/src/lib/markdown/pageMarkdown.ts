@@ -111,7 +111,7 @@ export function showPage(body: string): string {
   const page = parse(readPage(body));
   page.querySelectorAll<HTMLElement>('[data-type="kept"]').forEach((k) => {
     const source = k.dataset.source ?? "", tag = KEYS.exec(source);
-    if (/^<!--/.test(source)) k.replaceChildren();
+    if (/^(?:\s*<!--[\s\S]*?-->)+\s*$/.test(source)) k.replaceChildren();
     else if (tag) k.innerHTML = source;
     else if (k.nodeName === "DIV") k.innerHTML = `<pre>${escaped(source)}</pre>`;
     else k.textContent = source;
@@ -373,11 +373,12 @@ function carry(base: string, mine: string, was: string, by: RegExp | string = "\
 const blocksOf = (html: string) => elements(parse(html)).filter((e) => e.nodeName !== "P" || e.childNodes.length);
 
 /** Front matter is front matter only at the very top: it goes back there, and a second one is kept as HTML. */
-function settingsFirst(html: string): string {
+function settingsFirst(html: string, stored: string): string {
   if (!html.includes('data-source="---')) return html;
-  const page = parse(html), [first, ...more] = elements(page).filter((e) => e.dataset.type === "kept" && /^---\n/.test(e.dataset.source!));
+  const page = parse(html), all = elements(page).filter((e) => e.dataset.type === "kept" && /^---\n/.test(e.dataset.source!));
+  const first = all.find((e) => stored.startsWith(e.dataset.source!)) ?? all[0]; // the page's own, before a pasted one
   if (first) page.prepend(first);
-  for (const e of more) e.dataset.again = "";
+  for (const e of all) if (e !== first) e.dataset.again = "";
   return page.innerHTML;
 }
 
@@ -388,7 +389,7 @@ function settingsFirst(html: string): string {
  * such as `[name]: address`, stay where they are.
  */
 export function writePage(edited: string, stored: string): string {
-  const html = settingsFirst(edited);
+  const html = settingsFirst(edited, lf(stored));
   const source = lf(stored), strict = linksIn(source);
   if (!source.trim() || isHtmlPage(source)) return writeFresh(html, strict);
   const old = entries(source).map((e) => ({ ...e, blocks: blocksOf(reopened(e.html)) })), now = blocksOf(html);

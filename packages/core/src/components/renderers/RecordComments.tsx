@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Extension, type Editor } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { X } from "lucide-react";
 import type { Thread } from "../../editor/comments";
@@ -43,24 +43,26 @@ export const RecordCommentMarks = Extension.create<{ onActivate: (id: string) =>
 
 /** The page's words between two places, said as the anchors say them (lib/comments/anchors.ts). */
 const wordsAt = (doc: Node, from: number, to: number) => doc.textBetween(from, to, "\n", (n) => (n.type.name === "hardBreak" ? "\n" : "\ufffc"));
-/** Where a comment stands. A suggestion changes the page, so its words must also still have a neighbour they had: the same word elsewhere is not it. */
-function placeOf(doc: Node, { id, anchor, replacement }: PageComment): Place | null {
-  const at = anchor && resolveTextQuoteSelector(doc, anchor), suggestion = replacement !== undefined;
-  if (!at) return null;
-  if (suggestion && (anchor.prefix || anchor.suffix)) {
-    const { prefix = "", suffix = "" } = createTextQuoteSelector(doc, at.from, at.to, 8) ?? {}, before = (anchor.prefix ?? "").slice(-8), after = (anchor.suffix ?? "").slice(0, 8);
-    if (!(before ? prefix.endsWith(before) : !prefix) && !(after ? suffix.startsWith(after) : !suffix)) return null;
-  }
-  return { id, ...at, suggestion };
+/** Where a comment's words stand. `sure`: beside enough of what stood around them, so not just the same word elsewhere. */
+function placeOf(doc: Node, { id, anchor, replacement }: PageComment, sure: boolean): Place | null {
+  const at = anchor && resolveTextQuoteSelector(doc, anchor);
+  if (!at || (sure && at.near < Math.min(8, (anchor.prefix ?? "").length + (anchor.suffix ?? "").length))) return null;
+  return { id, from: at.from, to: at.to, suggestion: replacement !== undefined };
 }
+const stands = (doc: Node, p: Place | undefined, c: PageComment) => !!p && wordsAt(doc, p.from, p.to) === c.anchor?.exact;
 /** Words of one paragraph and nothing else: a chip or a locked part can't be typed anew. */
 function onlyWords(editor: Editor): boolean {
   const { $from, $to, from, to } = editor.state.selection;
   return $from.parent.isTextblock && $from.sameParent($to) && !wordsAt(editor.state.doc, from, to).includes("\ufffc");
 }
-/** Puts the new words in and leaves what stays the same alone, chips and bold included; false = the change is more than words. */
-function rewrite({ state, view }: Editor, { from, to }: Place, now: string, next: string): boolean {
-  if (!state.doc.resolve(from).sameParent(state.doc.resolve(to))) return false;
+/** The edit that puts the new words in and leaves what stays the same alone, chips and bold included; null = it is more than words of one paragraph. */
+function rewrite(state: EditorState, { from, to }: Place, now: string, wanted: string): Transaction | null {
+  const { parent } = state.doc.resolve(from), code = parent.type.spec.code;
+  if (!parent.isTextblock || !state.doc.resolve(from).sameParent(state.doc.resolve(to))) return null;
+  // Line ends Markdown can hold: one at a time, between words, and none in a heading.
+  let next = code ? wanted : parent.type.name === "heading" ? wanted.replace(/\s*\n\s*/g, " ") : wanted.replace(/[ \t]*\n\s*/g, "\n");
+  if (!code && !now.startsWith("\n")) next = next.replace(/^\n/, "");
+  if (!code && !now.endsWith("\n")) next = next.replace(/\n$/, "");
   const half = (s: string, i: number) => /[\udc00-\udfff]/.test(s[i] ?? ""); // never through the middle of an emoji
   let a = 0, z = 0;
   while (a < now.length && a < next.length && now[a] === next[a]) a++;
@@ -68,11 +70,10 @@ function rewrite({ state, view }: Editor, { from, to }: Place, now: string, next
   while (z < now.length - a && z < next.length - a && now[now.length - 1 - z] === next[next.length - 1 - z]) z++;
   while (z && (half(now, now.length - z) || half(next, next.length - z))) z--;
   const come = next.slice(a, next.length - z);
-  if (`${now.slice(a, now.length - z)}${come}`.includes("\ufffc")) return false;
+  if (`${now.slice(a, now.length - z)}${come}`.includes("\ufffc")) return null;
   const start = state.doc.resolve(from + a), end = state.doc.resolve(to - z), { schema } = state;
-  const signs = (start.pos === end.pos ? null : start.marksAcross(end)) ?? start.marks(), lines = start.parent.type.spec.code ? [come] : come.split("\n");
-  view.dispatch(state.tr.replaceWith(start.pos, end.pos, lines.flatMap((line, i) => [...(i ? [schema.nodes.hardBreak!.create({ soft: "" })] : []), ...(line ? [schema.text(line, signs)] : [])])));
-  return true;
+  const signs = (start.pos === end.pos ? null : start.marksAcross(end)) ?? start.marks(), lines = code ? [come] : come.split("\n");
+  return state.tr.replaceWith(start.pos, end.pos, lines.flatMap((line, i) => [...(i ? [schema.nodes.hardBreak!.create({ soft: "" })] : []), ...(line ? [schema.text(line, signs)] : [])]));
 }
 
 // ── the panel ───────────────────────────────────────────────────────────────
@@ -94,17 +95,19 @@ export function useRecordComments({ store, noteId, editor, editable, phone, touc
   useEffect(() => {
     if (!editor || editor.isDestroyed || !marks.get(editor.state)) return;
     const here = all.filter((c) => c.status === "open" && c.anchor);
-    /** A mark that stands moves with the text; one without a place looks for its words. */
+    /** A mark moves with the text. One that lost its words, or some of them, looks for them first. */
     const place = () => {
       if (editor.isDestroyed) return;
-      const old = marks.getState(editor.state) ?? [], places = here.flatMap((c) => old.find((p) => p.id === c.id) ?? placeOf(editor.state.doc, c) ?? []);
+      const { doc } = editor.state, old = marks.getState(editor.state) ?? [];
+      const places = here.flatMap((c) => { const was = old.find((p) => p.id === c.id); return (stands(doc, was, c) ? was : placeOf(doc, c, true) ?? was ?? (c.replacement === undefined ? placeOf(doc, c, false) : null)) ?? []; });
       if (places.length !== old.length || places.some((p, i) => p !== old[i])) editor.view.dispatch(editor.state.tr.setMeta(marks, places).setMeta("addToHistory", false));
     };
     place();
     // Words can come back (an undo), or stand in a list that was replaced as a whole by somebody's edit elsewhere in it.
     let soon: ReturnType<typeof setTimeout> | undefined;
     const changed = ({ transaction }: { transaction: { docChanged: boolean } }) => {
-      if (!transaction.docChanged || (marks.getState(editor.state) ?? []).length === here.length) return;
+      const now = marks.getState(editor.state) ?? [];
+      if (!transaction.docChanged || here.every((c) => stands(editor.state.doc, now.find((p) => p.id === c.id), c))) return;
       clearTimeout(soon); soon = setTimeout(place, 300);
     };
     editor.on("transaction", changed);
@@ -132,17 +135,20 @@ export function useRecordComments({ store, noteId, editor, editable, phone, touc
     ...(editable && editor ? {
       accept: async (t: Thread) => {
         const comment = all.find((c) => c.id === t.id)!;
-        const find = () => {
-          const at = (marks.getState(editor.state) ?? []).find((p) => p.id === t.id) ?? placeOf(editor.state.doc, comment);
-          if (!at || wordsAt(editor.state.doc, at.from, at.to) !== t.quote) throw new Error("These words have changed since. Edit the page yourself, or decline.");
-          return at;
+        const edit = () => {
+          const { state } = editor, mark = (marks.getState(state) ?? []).find((p) => p.id === t.id), at = stands(state.doc, mark, comment) ? mark! : placeOf(state.doc, comment, true);
+          if (editor.isDestroyed || !editor.isEditable || !at) throw new Error("These words have changed since. Edit the page yourself, or decline.");
+          const tr = rewrite(state, at, t.quote, t.replacement ?? "");
+          if (!tr) throw new Error("This changes more than the words of one paragraph. Edit the page yourself, or decline.");
+          return tr;
         };
-        find();
+        edit();
         // The record first: without a connection nothing has happened yet, and Accept can be pressed again.
         await run(() => store.setStatus(t.id, "accepted"));
-        try {
-          if (!rewrite(editor, find(), t.quote, t.replacement ?? "")) throw new Error("This changes more than the words of one paragraph. Edit the page yourself, or decline.");
-        } catch (e) { await run(() => store.setStatus(t.id, "open")); throw e; }
+        try { editor.view.dispatch(edit()); } catch (e) { // the page was left or changed in that moment
+          await run(() => store.setStatus(t.id, "open")).catch(() => { throw new Error("It says accepted, but the new words are not in the page. Reopen it and try again."); });
+          throw e;
+        }
       },
     } : {}),
   }, [store, run, noteId, all, editable, editor]);
