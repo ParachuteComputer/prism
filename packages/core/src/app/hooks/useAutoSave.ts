@@ -118,6 +118,7 @@ export function applyInPlace(noteId: string, content: string, updatedAt: string 
     if (!h.apply!(content)) return false;
     h.adopted(content, updatedAt);
   }
+  settledListeners.forEach((fn) => fn()); // the page around the editor drops its "updated elsewhere" notice
   return true;
 }
 
@@ -311,6 +312,7 @@ export function useAutoSave(
         touchedRef.current = false;
         markDirty(syncKey, false);
         reportSaveFailure(syncKey, null);
+        setSaveError(null); // the editor may stay open (`applyInPlace`)
         lastContentRef.current = getContent();
       },
       state: () =>

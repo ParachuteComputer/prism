@@ -57,7 +57,7 @@ export { sanitizeHtml } from "./lib/html/sanitize";
 
 // Data-source seam — the boundary every host shell implements.
 export { VaultClientProvider, useVaultClient } from "./data/VaultClientContext";
-export { discardPendingSaves, editorSaveState, flushAllPendingSaves, flushPendingSaves, hasUnsentTyping } from "./app/hooks/useAutoSave";
+export { applyInPlace, discardPendingSaves, editorSaveState, flushAllPendingSaves, flushPendingSaves, hasUnsentTyping } from "./app/hooks/useAutoSave";
 export type {
   VaultClient,
   PersonSummary,
