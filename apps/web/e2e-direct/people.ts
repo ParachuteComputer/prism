@@ -18,7 +18,7 @@ export async function throughHub(page: Page, site: Site, who: Person): Promise<v
   const press = async (what: Locator) => {
     await page.evaluate(() => { document.documentElement.dataset.answered = "yes"; });
     await what.click();
-    await page.waitForFunction(() => !document.documentElement.dataset.answered);
+    await page.waitForFunction(() => !document.documentElement?.dataset.answered);
   };
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
