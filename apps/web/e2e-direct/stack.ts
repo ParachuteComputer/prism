@@ -69,7 +69,7 @@ export async function startParachute(again = true): Promise<Stack> {
     // The outside writer (an AI, a script): its own named key, write on this vault only.
     const agent = (JSON.parse(cli("auth", "mint-token", "--scope", "vault:garden:write", "--expires-in", "3600", "--label", "garden-agent", "--json")) as { token: string }).token;
     return { work, hub, vaultOrigin, vault: "garden", people, agent, admin, ports: [...ports], stop };
-  } catch (e) { await stop(); throw e; }
+  } catch (e) { await stop(); if (again && String(e).includes("did not answer")) return startParachute(false); throw e; } // Core gives its vault 60 s; a busy machine can need more
 }
 
 /** Plain HTTP on `/api/records`, as any outside program would. */

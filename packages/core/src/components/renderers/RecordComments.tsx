@@ -19,8 +19,9 @@ import { PageDiscussion } from "./PageDiscussion";
 
 // ── the marks ───────────────────────────────────────────────────────────────
 
-type Place = { id: string; from: number; to: number; suggestion: boolean };
+type Place = { id: string; from: number; to: number; suggestion: boolean; /** The same words, but nothing around them says so. */ guess?: boolean };
 const marks = new PluginKey<Place[]>("recordComments");
+const moved = (p: Place, tr: Transaction): Place => ({ ...p, from: tr.mapping.map(p.from, 1), to: tr.mapping.map(p.to, -1) });
 /** Draws where the open comments belong. Decorations only: nothing of it is in the page. */
 export const RecordCommentMarks = Extension.create<{ onActivate: (id: string) => void }>({
   name: "recordCommentMarks",
@@ -31,7 +32,7 @@ export const RecordCommentMarks = Extension.create<{ onActivate: (id: string) =>
       key: marks,
       state: {
         init: () => [],
-        apply: (tr, old) => (tr.getMeta(marks) as Place[] | undefined) ?? (tr.docChanged ? old.map((p) => ({ ...p, from: tr.mapping.map(p.from, 1), to: tr.mapping.map(p.to, -1) })).filter((p) => p.from < p.to) : old),
+        apply: (tr, old) => (tr.getMeta(marks) as Place[] | undefined) ?? (tr.docChanged ? old.map((p) => moved(p, tr)).filter((p) => p.from < p.to) : old),
       },
       props: {
         decorations: (state) => DecorationSet.create(state.doc, (marks.getState(state) ?? []).map((p) => Decoration.inline(p.from, p.to, { class: p.suggestion ? "prism-comment-anchor prism-comment-anchor-suggestion" : "prism-comment-anchor", "data-thread": p.id }))),
@@ -47,9 +48,9 @@ const wordsAt = (doc: Node, from: number, to: number) => doc.textBetween(from, t
 function placeOf(doc: Node, { id, anchor, replacement }: PageComment, sure: boolean): Place | null {
   const at = anchor && resolveTextQuoteSelector(doc, anchor);
   if (!at || (sure && at.near < Math.min(8, (anchor.prefix ?? "").length + (anchor.suffix ?? "").length))) return null;
-  return { id, from: at.from, to: at.to, suggestion: replacement !== undefined };
+  return { id, from: at.from, to: at.to, suggestion: replacement !== undefined, guess: !sure };
 }
-const stands = (doc: Node, p: Place | undefined, c: PageComment) => !!p && wordsAt(doc, p.from, p.to) === c.anchor?.exact;
+const stands = (doc: Node, p: Place | undefined, c: PageComment) => !!p && !p.guess && wordsAt(doc, p.from, p.to) === c.anchor?.exact;
 /** Words of one paragraph and nothing else: a chip or a locked part can't be typed anew. */
 function onlyWords(editor: Editor): boolean {
   const { $from, $to, from, to } = editor.state.selection;
@@ -135,16 +136,19 @@ export function useRecordComments({ store, noteId, editor, editable, phone, touc
     ...(editable && editor ? {
       accept: async (t: Thread) => {
         const comment = all.find((c) => c.id === t.id)!;
+        let mark = (marks.getState(editor.state) ?? []).find((p) => p.id === t.id) ?? placeOf(editor.state.doc, comment, true) ?? undefined;
         const edit = () => {
-          const { state } = editor, mark = (marks.getState(state) ?? []).find((p) => p.id === t.id), at = stands(state.doc, mark, comment) ? mark! : placeOf(state.doc, comment, true);
+          const { state } = editor, at = stands(state.doc, mark, comment) ? mark! : placeOf(state.doc, comment, true);
           if (editor.isDestroyed || !editor.isEditable || !at) throw new Error("These words have changed since. Edit the page yourself, or decline.");
           const tr = rewrite(state, at, t.quote, t.replacement ?? "");
           if (!tr) throw new Error("This changes more than the words of one paragraph. Edit the page yourself, or decline.");
           return tr;
         };
         edit();
-        // The record first: without a connection nothing has happened yet, and Accept can be pressed again.
-        await run(() => store.setStatus(t.id, "accepted"));
+        // The record first: without a connection nothing has happened yet, and Accept can be pressed again. Its place moves with the text meanwhile.
+        const follow = ({ transaction }: { transaction: Transaction }) => { mark = mark && moved(mark, transaction); };
+        editor.on("transaction", follow);
+        try { await run(() => store.setStatus(t.id, "accepted")); } finally { editor.off("transaction", follow); }
         try { editor.view.dispatch(edit()); } catch (e) { // the page was left or changed in that moment
           await run(() => store.setStatus(t.id, "open")).catch(() => { throw new Error("It says accepted, but the new words are not in the page. Reopen it and try again."); });
           throw e;

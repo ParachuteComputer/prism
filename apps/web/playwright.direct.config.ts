@@ -14,5 +14,5 @@ export default defineConfig({
   timeout: 240_000, // hang guards, not measurements: the machine may be busy
   expect: { timeout: 30_000 },
   reporter: "list",
-  use: { actionTimeout: 30_000, launchOptions: process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {} },
+  use: { actionTimeout: 60_000, launchOptions: process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {} },
 });

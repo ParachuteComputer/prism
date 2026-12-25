@@ -202,11 +202,14 @@ for (const [what, body, why] of [
 
 test("an open page that gets its first comment from elsewhere: my words and the comment both stay, then it is read-only", async () => {
   const rec = await api.make("Guard/Later", "Dig the bed.\n\nA noted word, twice.\n"); await ana.open(rec.id);
+  // The other program is first, however slow this machine is: my own save waits for it.
+  let go = () => undefined as void; const wrote = new Promise<void>((r) => { go = r; }), mine = `**/records/${rec.id}*`;
+  await ana.page.route(mine, async (route) => { if (route.request().method() === "PATCH") await wrote; await route.continue(); });
   await ana.type("Dig the bed.", " Today.");
-  await api.write(rec, COMMENTS);
+  await api.write(rec, COMMENTS); go();
   const both = COMMENTS.replace("the bed.", "the bed. Today.");
   await until("both stored", async () => (await api.stored(rec.id)).body === both);
-  await ana.open(rec.id);
+  await ana.page.unroute(mine); await ana.open(rec.id);
   await expect(ana.page.getByTestId("read-only-reason")).toBeVisible();
   expect((await api.stored(rec.id)).body).toBe(both);
 });
@@ -254,6 +257,7 @@ test("connected as: the vault and hub are named; access that ends says so, keeps
   await expect(ana.page.getByTestId("ended")).toContainText("Your access to garden ended.", { timeout: 30_000 });
   await ana.type("One.", " And these.");
   await ana.page.getByRole("button", { name: "Connect again" }).click(); // at once: autosave has not run yet
+  await ana.page.waitForURL((u) => u.origin !== site.origin);
   await throughHub(ana.page, site, ana.who);
   await until("every word sent", async () => (await api.stored(rec.id)).body === "One. Unsent words. And these.\n", 40_000);
 });
