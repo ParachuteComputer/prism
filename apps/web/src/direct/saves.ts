@@ -4,7 +4,7 @@
  * the same paragraph, keep both texts on this device and ask. No answer: wait here, on disk.
  * Nothing is ever forced.
  */
-import { discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
+import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
 import { scope, vault } from "./hub";
 import { toNote, type Rec } from "./records";
@@ -151,17 +151,23 @@ export const drop = (key: string) => keep(place(), (k) => ({ ...k, waiting: k.wa
 const answered = (at: string, key: string) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => r.key !== key) }));
 const ifClash = (e: unknown) => { if (!(e instanceof VaultRequestError && e.status === 409)) throw e; };
 async function close(at: string, review: Review): Promise<void> {
-  const id = review.note.id, parked = editorSaveState(id) === "parked";
+  const id = review.note.id, parked = () => editorSaveState(id) === "parked";
   // Only this very text: autosave may put a longer one under the same question at any moment.
   const over = (q: Review) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => !(r.key === q.key && r.mine === q.mine)) }));
   over(review);
   // A longer one is there already? Judge it against the page as it is now, under a key of its own.
   const longer = kept(at).reviews.find((r) => r.key === review.key);
   if (longer) await deliver(at, { key: `${id}|${crypto.randomUUID()}`, note: longer.note, mine: longer.mine, base: { rev: longer.from, body: longer.base } }).catch(ifClash).then(() => over(longer), () => undefined); // not sent: it stays a question
-  if (parked) {
+  if (parked()) {
+    const now = await read(id).catch(() => null);
     // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
-    while (hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
-    discardPendingSaves(id); useUIStore.getState().bumpNoteRevision(id);
+    // Merged: the editor is no longer parked, and the page comes into it around the caret like any other change.
+    while (parked() && hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
+    if (parked()) {
+      discardPendingSaves(id);
+      // Into the open editor, not a new one: whoever is typing again must not lose the caret, and the letters after it.
+      if (!now || !applyInPlace(id, now.content, now.updatedAt)) useUIStore.getState().bumpNoteRevision(id);
+    }
   }
   noteChanged(id);
 }

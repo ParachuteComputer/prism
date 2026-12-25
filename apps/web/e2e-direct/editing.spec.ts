@@ -324,6 +324,28 @@ test("22. words typed while an answer is on its way are kept", async () => {
   await until("every word stored", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo. During.\n"); await open(ben);
 });
 
+// Slow keys, so that the answer lands on the letters before, among and after them: the page comes back while Ben types.
+for (const [when, lands] of [["just before", 0], ["among", 500], ["among the last of", 900]] as const) {
+  test(`22b. an answer that lands ${when} the letters being typed takes none of them`, async () => {
+    const rec = await clash(`Garden/Landing ${lands}`); let land!: () => void; const landing = new Promise<void>((r) => { land = r; });
+    let sending = false; await first(ben, async (r) => { sending = true; await landing; await r.continue(); });
+    await ben.page.getByRole("button", { name: "Save page" }).click(); await until("sending", () => sending);
+    await typeOn(""); // the caret is in the page
+    if (!lands) { land(); await until("answered", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo.\n"); await sleep(700); } else setTimeout(land, lands);
+    await ben.page.keyboard.type(" During.", { delay: 150 });
+    await until("every letter stored", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo. During.\n");
+    await until("no question and no notice left", async () => !(await ben.page.locator('[data-testid="remote-update-review"], [data-testid="needs-review"], .document-save-footer [role="alert"]').count())); await open(ben);
+  });
+}
+
+test("22c. an answered question leaves no alarm behind on the open page", async () => {
+  const rec = await clash("Garden/Quiet"), alarm = ben.page.locator('.document-save-footer [role="alert"]');
+  assert.equal(await alarm.count(), 1, "it says so while the question is open");
+  await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("answered", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo.\n");
+  await until("the alarm gone", async () => !(await alarm.count())); await open(ben);
+});
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();
