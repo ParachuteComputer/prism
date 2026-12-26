@@ -236,7 +236,7 @@ async function drainPuts(): Promise<void> {
   if (next.done) return;
   const [key, w] = next.value;
   waiting.delete(key);
-  await cachePut(key, w.body, w.contentType, w.mark, w.revision);
+  await cachePut(key, w.body, w.contentType, w.mark, w.revision, w.stored);
   if (waiting.size && !putScheduled) {
     putScheduled = true;
     idle(() => void drainPuts());
@@ -247,7 +247,7 @@ export async function flushPendingCacheWrites(): Promise<void> {
   while (waiting.size) {
     const [key, w] = waiting.entries().next().value!;
     waiting.delete(key);
-    await cachePut(key, w.body, w.contentType, w.mark, w.revision);
+    await cachePut(key, w.body, w.contentType, w.mark, w.revision, w.stored);
   }
 }
 
@@ -274,8 +274,8 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
   }
 }
 
-export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf): Promise<void> {
-  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return revision && cacheDelete(key); // the page is that text now, not the one kept before
+export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf, arrived = Date.now()): Promise<void> {
+  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return dropOlder(key, body, revision);
   const older = revision && waiting.get(key);
   if (older && revision!(older.body) < revision!(body)) waiting.delete(key);
   try {
@@ -297,18 +297,18 @@ export async function cachePut(key: string, body: string, contentType: string, m
       const there = idx?.print && idx.size === body.length ? await result<number>(bodies.count(key)) : 0;
       const now = allowed(key, body, mark); // in the same turn as the write: a clear that comes now comes after it
       if (now === null) return;
-      const stored = Date.now();
+      const at = Date.now(), stored = arrived; // when the server said it, not when there was time to write it
       if (idx && there === 1 && now === body) {
         cacheStats.compared++;
         if (idx.print === fingerprint(body)) {
-          index.put({ ...idx, at: stored, stored, asked });
+          index.put({ ...idx, at, stored, asked });
           await done(t);
           cacheStats.unchangedSkips++;
           return;
         }
       }
       bodies.put({ key, body: now, contentType } satisfies BodyRow);
-      index.put({ key, size: now.length, at: stored, stored, asked } satisfies IndexRow);
+      index.put({ key, size: now.length, at, stored, asked } satisfies IndexRow);
       await done(t);
       cacheStats.bodyWrites++;
       printLater(key, now, stored);
@@ -316,7 +316,23 @@ export async function cachePut(key: string, body: string, contentType: string, m
     });
   } catch {
     /* cache is best-effort */
-    if (revision) await cacheDelete(key); // no room for the newer text: better none than the older
+    await dropOlder(key, body, revision);
+  }
+}
+/** This text of a page can't be kept: then an older one is not kept as if it were the page either. */
+async function dropOlder(key: string, body: string, revision?: RevisionOf): Promise<void> {
+  if (!revision) return;
+  const w = waiting.get(key), at = revision(body);
+  if (w && revision(w.body) < at) waiting.delete(key);
+  try {
+    return await withDb(async (db) => {
+      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies");
+      const row = await result<BodyRow | undefined>(bodies.get(key));
+      if (row && revision(row.body) < at) { bodies.delete(key); t.objectStore("index").delete(key); }
+      await done(t);
+    });
+  } catch {
+    /* ignore */
   }
 }
 
@@ -444,7 +460,8 @@ export async function reconcileCachedNotes(scopePrefix: string, visibleIds: Set<
   }
   try {
     return await withDb(async (db) => {
-      const rows = await result<IndexRow[]>(db.transaction("index").objectStore("index").getAll()), since = new Set(rows.filter((r) => (r.stored ?? r.at) >= askedAt).map((r) => r.key));
+      const t = db.transaction(["bodies", "index"], "readwrite");
+      const rows = await result<IndexRow[]>(t.objectStore("index").getAll()), since = new Set(rows.filter((r) => (r.stored ?? r.at) >= askedAt).map((r) => r.key));
       const mine = rows.map((r) => r.key).filter((k) => k.startsWith(scopePrefix + "|"));
       const revoked = mine.filter((k) => {
         const m = k.slice(scopePrefix.length + 1).match(/^\/notes\/([^/?]+)/);
@@ -454,7 +471,6 @@ export async function reconcileCachedNotes(scopePrefix: string, visibleIds: Set<
       });
       if (!revoked.length) return 0;
       const lists = mine.filter((k) => /^\/(notes\?|notes$|graph)/.test(k.slice(scopePrefix.length + 1)));
-      const t = db.transaction(["bodies", "index"], "readwrite");
       for (const k of [...revoked, ...lists]) { t.objectStore("bodies").delete(k); t.objectStore("index").delete(k); }
       await done(t);
       return revoked.length;

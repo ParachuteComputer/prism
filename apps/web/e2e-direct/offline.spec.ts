@@ -368,6 +368,13 @@ for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved
   });
 }
 
+/** Every kept answer waits for an idle moment: come after those, and after what they write. */
+const written = (page: Page) => page.evaluate(async () => {
+  for (let i = 0; i < 5; i++) {
+    await new Promise<void>((r) => requestIdleCallback(() => r()));
+    await new Promise<void>((done) => { const o = indexedDB.open("prism-read-cache"); o.onsuccess = () => { const t = o.result.transaction(["bodies", "index"], "readwrite"); t.objectStore("index").count(); t.oncomplete = () => { o.result.close(); done(); }; }; });
+  }
+});
 type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): Promise<unknown>; listNotes(f: object): Promise<unknown>; getVaultInfo(): Promise<unknown> };
 /** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
 async function onTheWay(ana: Someone, id: string) {
@@ -387,7 +394,7 @@ test("an answer that lands after access ended is kept nowhere, and nothing more 
   land(); expect(await came).toEqual([401, 401, 401]);
   await session({ expires: Date.now() + 9e6 });
   expect(await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).then(() => 200, (e: { status?: number }) => e.status), rec.id)).toBe(401);
-  await sleep(2500); expect(await copies(ana.page)).toEqual([]); // a write waits for an idle moment, two seconds at most
+  await written(ana.page); expect(await copies(ana.page)).toEqual([]); // a write waits for an idle moment, two seconds at most
   await ana.context.close();
 });
 
@@ -395,7 +402,7 @@ test("an answer from before a sign-out is not kept, though the same person is co
   const rec = await api.make("Late/Again", "Quince.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.page.waitForTimeout(1000); const { land, came } = await onTheWay(ana, rec.id), first = ana.page;
   const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await connect(other, stack, site, stack.people[0]);
-  land(); await came; await sleep(2500);
+  land(); await came; await written(ana.page);
   expect((await copies(first, "Quince.")).filter((k) => k.includes("/notes/"))).toEqual([]);
   expect((await copies(first, rec.id)).some((k) => k.endsWith("|/tree"))).toBe(true); // the list is asked for anew, and that one is kept
   await ana.context.close();
@@ -413,7 +420,7 @@ test("a list asked for before the vault refused a page does not bring its name b
   await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).catch(() => undefined), rec.id);
   expect(await copies(ana.page, rec.id)).toEqual([]); expect(await calendar()).toEqual([other.id]);
   await ana.page.evaluate(() => new Promise<void>((done) => { const r = indexedDB.open("prism-read-cache"); r.onsuccess = () => { const t = r.result.transaction(["bodies", "index"], "readwrite"); t.objectStore("bodies").clear(); t.objectStore("index").clear(); t.oncomplete = () => { r.result.close(); done(); }; }; }));
-  land(); const ids = await listed; expect(ids).toContain(other.id); expect(ids).not.toContain(rec.id); await sleep(2500);
+  land(); const ids = await listed; expect(ids).toContain(other.id); expect(ids).not.toContain(rec.id); await written(ana.page);
   expect(await copies(ana.page, rec.id)).toEqual([]);
   expect((await copies(ana.page, other.id)).some((k) => k.endsWith("|/tree"))).toBe(true); // the rest of that answer is kept
   await ana.context.close();
@@ -434,7 +441,7 @@ test("an answer from before my save does not take the saved text away again", as
   await ana.page.waitForTimeout(1000); await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id, { fresh: true }), rec.id);
   const { land, came } = await onTheWay(ana, rec.id);
   await ana.page.evaluate(([id, rev]) => (window as never as { prismClient: { updateNote(id: string, p: object): Promise<unknown> } }).prismClient.updateNote(id, { content: "New.\n", ifUpdatedAt: rev, baseContent: "Old.\n" }), [rec.id, (await api.stored(rec.id)).updatedAt] as const);
-  land(); await came; await sleep(2500);
+  land(); await came; await written(ana.page);
   expect((await copies(ana.page, "New.")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
   await ana.context.close();
 });
@@ -448,7 +455,7 @@ test("an older answer in another tab, and two saves at once: the newest text is 
   type Writes = { prismClient: { updateNote(id: string, p: object): Promise<unknown> } };
   await other.evaluate(async (id) => { const c = (window as never as Writes).prismClient; const field = c.updateNote(id, { metadata: { bed: "long" } }); await new Promise((r) => setTimeout(r, 30)); await Promise.all([field, c.updateNote(id, { metadata: { bed: "short" } })]); }, rec.id);
   expect((await copies(other, "short")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
-  land(); await came; await sleep(2500);
+  land(); await came; await written(ana.page);
   expect((await copies(other, "short")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
   await ana.context.close();
 });
@@ -467,6 +474,26 @@ test("a save is what is kept: over an answer still waiting to be stored, and eve
   await ana.context.close();
 });
 
+test("an older answer too large to store takes nothing newer away; a page read, then gone, goes with the next list however late it was stored", async ({ browser }) => {
+  const rec = await api.make("Late/Room", "Old.\n"), gone = await api.make("Late/Gone", "Sorrel.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await written(ana.page); await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id, { fresh: true }), rec.id);
+  let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
+  await ana.context.route(`**/api/records/${rec.id}`, async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch(), json = { ...(await answer.json() as object), body: "x".repeat(4.3e6) }; held++; await landing; await r.fulfill({ response: answer, json }); });
+  const came = ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then(() => 0), rec.id); await until("asked", () => held > 0);
+  await ana.page.evaluate(([id, rev]) => (window as never as Writing).prismClient.updateNote(id!, { content: "New.\n", baseContent: "Old.\n", ifUpdatedAt: rev }), [rec.id, (await api.stored(rec.id)).updatedAt]);
+  land(); await came; await written(ana.page);
+  expect((await copies(ana.page, "New.")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
+
+  await ana.page.evaluate(() => { const later: (() => void)[] = []; Object.assign(window, { idleNow: () => later.splice(0).forEach((f) => f()) }); window.requestIdleCallback = (f) => later.push(f as () => void); });
+  await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), gone.id); await sleep(20);
+  let landList!: () => void, lists = 0; const landingList = new Promise<void>((r) => { landList = r; });
+  await ana.context.route("**/api/records?**", async (r) => { if (lists++) return; const answer = await r.fetch(), json = await answer.json() as { records: { id: string }[] }; await landingList; await r.fulfill({ response: answer, json: { ...json, records: json.records.filter((x) => x.id !== gone.id) } }); }); // only this one list: a later one would put it right
+  const list = ana.page.evaluate(() => (window as never as Writing).prismClient.listTree().then(() => 0)); await until("asked", () => lists > 0);
+  await until("stored late", async () => { await ana.page.evaluate(() => (window as never as { idleNow(): void }).idleNow()); return (await copies(ana.page, "Sorrel.")).length > 0; });
+  landList(); await list; await until("gone", async () => (await copies(ana.page, "Sorrel.")).length === 0, 10_000);
+  await ana.context.close();
+});
+
 test("a list asked for before I made a page does not take that page away, nor stand over a later list", async ({ browser }) => {
   const rec = await api.make("Late/First", "First.\n"), ana = await person(browser, stack, site, stack.people[0]); await until("the list is kept", async () => (await copies(ana.page, rec.id)).length > 0);
   let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
@@ -474,7 +501,7 @@ test("a list asked for before I made a page does not take that page away, nor st
   const early = ana.page.evaluate(() => (window as never as Writing).prismClient.listTree().then(() => 0)); await until("asked", () => held > 0); await sleep(300);
   const made = await ana.page.evaluate(() => (window as never as Writing).prismClient.createNote({ content: "Made.\n", path: "Late/Made" }).then((n) => n.id));
   await ana.page.evaluate(() => (window as never as Writing).prismClient.listTree().then(() => 0)); await until("both kept", async () => (await copies(ana.page, made)).length === 2);
-  land(); await early; await sleep(2500);
+  land(); await early; await written(ana.page);
   expect(await copies(ana.page, made)).toHaveLength(2);
   await ana.context.close();
 });
@@ -497,7 +524,7 @@ test("a file that stops halfway ends with an error after a minute, and does not 
   await ana.context.clock.install(); await ana.reopen(rec.id);
   await until("begun", () => begun); await sleep(500); const files = () => ana.page.evaluate(() => (window as never as { files: string[] }).files);
   expect(await files()).toEqual([]); await ana.page.clock.fastForward(61_000);
-  await until("it ended", async () => (await files())[0] === "error", 5_000);
+  await until("it ended", async () => (await files())[0] === "error");
   half.closeAllConnections(); half.close(); await ana.context.close();
 });
 
@@ -612,7 +639,7 @@ test("history: an app that calls itself Prism is not taken for me; what I wrote 
 
 test("history: an app that calls itself You, or hides that it does, is never taken for me", async ({ browser }) => {
   const rec = await api.make("Who/You", "0\n"), ana = await person(browser, stack, site, stack.people[0]);
-  for (const [i, name] of ["\u3164", "You", "\u200bYou ", "Someone else"].entries()) {
+  for (const [i, name] of ["\ufe0f\u3164", "You", "\u200bYou ", "Someone else"].entries()) {
     const token = await namedApp(ana, stack, site, name), now = await api.stored(rec.id);
     expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: `${i + 1}\n`, if_updated_at: now.updatedAt }) })).status).toBe(200);
   }

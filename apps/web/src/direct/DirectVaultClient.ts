@@ -10,8 +10,9 @@ const PAGE = 1000; // the most one list call returns
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
 const seen = new Map<string, Note>();
+const see = (note: Note) => { if (!(seen.get(note.id)?.updatedAt! > note.updatedAt!)) seen.set(note.id, note); }; // an answer from before a save may land after it
 /** This device just wrote it. `held`: taken when the write began, not when it ends. */
-const remember = (held: Hold, note: Note) => { seen.set(note.id, note); void keepPage(held, note); return note; };
+const remember = (held: Hold, note: Note) => { see(note); void keepPage(held, note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -68,9 +69,9 @@ const records: VaultClient = {
   getNote: async (id, options) => {
     const mine = options?.fresh ? null : unsent(id);
     if (mine) return mine;
-    if (options?.fresh) { const now = await readPage(id); seen.set(id, now); return now; }
+    if (options?.fresh) { const now = await readPage(id); see(now); return now; }
     const { value, kept } = await readOr(pageKey(id), () => readPage(id));
-    seen.set(id, value);
+    see(value);
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
   createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
