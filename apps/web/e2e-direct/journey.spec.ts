@@ -3,6 +3,8 @@
  * and back, and words typed with no connection that go out after the page is loaded again. Each leaves a
  * picture of where it ended (test-results/direct).
  */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 import { person, throughHub, until } from "./people";
 import { serveSite, type Site } from "./site";
@@ -17,7 +19,7 @@ test("sign-in and back: from a page's own address through the hub to that same p
   await page.goto(`${site.origin}/#page=${rec.id}`);
   await page.getByLabel("Hub address").fill(stack.hub); await page.getByLabel("Vault").fill(stack.vault);
   await page.getByRole("button", { name: "Connect to Parachute" }).click();
-  await throughHub(page, site, who);
+  await throughHub(page, stack, site, who);
   expect(page.url()).toBe(`${site.origin}/#page=${rec.id}`); // no code left in the address
   await expect(page.locator(".prose-editor")).toContainText("Dig the long bed.");
   await page.reload(); // the key is kept: no second trip
@@ -45,4 +47,16 @@ test("offline edit, page loaded again: the words are sent, once, and are on scre
   expect(ana.errors).toEqual([]);
   await ana.page.screenshot({ path: info.outputPath("sent.png") });
   await ana.context.close();
+});
+
+test("the walk through the hub gives a password to the hub only, not to a look-alike it was sent to", async ({ page }) => {
+  const asked: string[] = [];
+  const other = createServer((q, r) => { asked.push(q.method!); r.setHeader("content-type", "text/html"); r.end('<form method="post"><input name="username"><input name="password" type="password"><button>Sign in</button></form>'); });
+  await new Promise<void>((ok) => other.listen(0, "127.0.0.1", ok));
+  try {
+    await page.goto(`http://127.0.0.1:${(other.address() as AddressInfo).port}/`);
+    await expect(throughHub(page, stack, site, { name: "ana", password: "not-a-real-one" })).rejects.toThrow(/Not the hub/);
+    expect(await page.inputValue('input[name="password"]')).toBe("");
+    expect(asked).not.toContain("POST");
+  } finally { other.closeAllConnections(); other.close(); }
 });
