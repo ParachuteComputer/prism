@@ -328,7 +328,7 @@ test("deleting for good with no answer: it says it may have been done", async ({
   await ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id), rec.id);
   let silent = 0, down = true; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (down) return r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, json: {} }); if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
   const press = () => ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
-  expect(await press()).toContain("Nothing was changed"); down = false; const said = press();
+  expect(await press()).toContain("nothing was done just now"); down = false; const said = press();
   await until("asked", () => silent === 1); await ana.page.clock.fastForward(61_000);
   expect(await said).toContain("It may have been done");
   await ana.context.close();

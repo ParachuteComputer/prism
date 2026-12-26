@@ -62,7 +62,7 @@ const COPY_KEEPS = new Set(["title", "prism_order", "prism_visibility", "prism_c
 export function pagesOver(client: Host): Pages {
   const now = (id: string): Promise<Note> => words(client.getNote(id, { fresh: true }));
   /** The first look, before anything is written. */
-  const live = (id: string): Promise<Note> => client.getNote(id, { fresh: true }).catch((e) => { throw e instanceof VaultRequestError && noAnswer(e) ? new PagesRequestError(e.status, "vault", "The vault did not answer. Nothing was changed.") : refusal(e); });
+  const live = (id: string): Promise<Note> => client.getNote(id, { fresh: true }).catch((e) => { throw e instanceof VaultRequestError && noAnswer(e) ? new PagesRequestError(e.status, "vault", "The vault did not answer, so nothing was done just now.") : refusal(e); });
   /** The pages trashed together with `id`. */
   const group = (rows: Note[], id: string) => rows.filter((r) => r.id !== id && r.metadata?.[TRASH_META.root] === id).map((r) => r.id);
   const trashed = async () => (await client.listNotes({ tag: TRASH_TAG, limit: ALL, lean: true })).filter(isTrashed);
