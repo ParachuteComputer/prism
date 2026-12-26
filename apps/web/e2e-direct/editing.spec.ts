@@ -433,6 +433,23 @@ test("22i. signing out takes along what is typed while its own last save is unde
   assert.equal((await stored(rec.id)).body, "One. Mine. More.\n\nTwo.\n"); await her.context.close();
 });
 
+test("22j. a page that moved on while newer words met a second question never goes back to its older text on screen", async () => {
+  const rec = await clash("Garden/Moved on"); let sends = 0; const go: Array<() => void> = [];
+  await patches(ben, async (r) => { if (++sends <= 2) await new Promise<void>((ok) => go.push(ok)); await r.continue(); });
+  await ben.page.getByRole("button", { name: "Save page" }).click(); await until("the answer is sent", () => sends === 1);
+  await typeOn(""); await endOf("One."); await ben.page.keyboard.type(" More.");
+  await ben.editor.first().evaluate((el) => { const seen: string[] = ((window as never as { seen: string[] }).seen = []); const look = () => { const now = (el as HTMLElement).innerText.replace(/\n+/g, "|"); if (seen.at(-1) !== now) seen.push(now); }; look(); new MutationObserver(look).observe(el, { childList: true, subtree: true, characterData: true }); });
+  go[0]!(); await until("the newer words are sent", () => sends === 2);
+  const now = await stored(rec.id); assert.equal(now.body, "One. Mine.\n\nTwo.\n");
+  assert.equal((await call("PATCH", `/records/${rec.id}`, { body: "One. Later.\n\nTwo.\n", if_updated_at: now.updatedAt })).status, 200); go[1]!();
+  await until("the page as it is now", async () => (await ben.editor.first().innerText()).startsWith("One. Later."));
+  const seen = await ben.page.evaluate(() => (window as never as { seen: string[] }).seen);
+  assert.deepEqual(seen.map((t) => t.replace(/\|$/, "")), ["One. Mine. More.|Two.", "One. Later.|Two."]);
+  assert.deepEqual(await asked(rec.id), ["One. Mine. More.\n\nTwo.\n"]); await open(ben);
+  await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep theirs").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("no question left", async () => !(await ben.page.getByTestId("needs-review").count()));
+});
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();

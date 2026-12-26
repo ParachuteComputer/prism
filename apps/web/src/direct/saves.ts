@@ -164,10 +164,15 @@ window.addEventListener("focusin", (e) => { if (composing && e.target !== compos
 async function catchUp(id: string): Promise<void> {
   const parked = () => editorSaveState(id) === "parked";
   if (!parked()) return;
-  const now = await read(id).catch(() => null);
-  // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
-  // Merged: the editor is no longer parked, and the page comes into it around the caret like any other change.
-  while (parked() && !composing && hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
+  let now: Note | null;
+  do {
+    // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
+    // Merged: the editor is no longer parked, and the page comes into it around the caret like any other change.
+    while (parked() && !composing && hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
+    if (!parked()) return;
+    // Read only now: those words may have met a page that had moved on again. Typed on during the read? Once more.
+    now = await read(id).catch(() => null);
+  } while (!composing && hasUnsentTyping(id));
   if (!parked()) return;
   if (composing) { afterWord.add(() => void catchUp(id).then(() => noteChanged(id), () => undefined)); return; } // a failed save says so in the editor
   discardPendingSaves(id);
