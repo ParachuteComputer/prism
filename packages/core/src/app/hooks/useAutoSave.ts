@@ -180,6 +180,8 @@ export function useAutoSave(
   applyRef.current = options?.apply;
   /** Parked for conflict review (as opposed to simply failed). */
   const parkedRef = useRef(false);
+  /** The last save was kept for review, but the editor was typed on while it was under way: those words are in no save yet. */
+  const behindRef = useRef(false);
   /** A save failed, or the draft was parked for review: remote content must not replace what is on screen. */
   const heldRef = useRef(false);
   // Shared sync state (NP-OF-01): debounced edits count as "Saving…" and a
@@ -193,7 +195,8 @@ export function useAutoSave(
   const doSave = useCallback(async () => {
     const settled = () => { if (client.pageFormat && !queuedRef.current) settledListeners.forEach((fn) => fn()); };
     if (inFlight.current) {
-      await inFlight.current;
+      const failed = await inFlight.current.then(() => null, (error: unknown) => ({ error }));
+      if (failed && !behindRef.current) throw failed.error;
       if (!pendingRef.current) return;
     }
     const content = getContent();
@@ -205,7 +208,7 @@ export function useAutoSave(
       settled();
       return;
     }
-    pendingRef.current = false;
+    pendingRef.current = behindRef.current = false;
     setIsSaving(true);
     setSaveError(null);
     const operation = (async () => {
@@ -259,7 +262,8 @@ export function useAutoSave(
           // instead (saved on this device; "Needs review" in the header).
           try {
             await client.preserveDraft(noteId, content, sourceScope, "conflict");
-            pendingRef.current = false;
+            // What is kept is what was SENT. Typed on since? That is still only in the editor.
+            pendingRef.current = behindRef.current = getContent() !== content;
             parkedRef.current = true;
             lastContentRef.current = content;
             setSaveError("This page changed somewhere else. Your version is saved on this device — open “Needs review” to compare before applying it.");
@@ -267,8 +271,8 @@ export function useAutoSave(
             setSaveError("This page changed somewhere else and your version could not be saved on this device. Copy your changes before leaving.");
           }
         } else setSaveError("Changes could not be saved. Keep this page open and retry when ready.");
-        if (pendingRef.current) reportSaveFailure(syncKey, { message: "Changes could not be saved.", retry: () => retryRef.current() });
-        else markDirty(syncKey, false);
+        if (pendingRef.current && !behindRef.current) reportSaveFailure(syncKey, { message: "Changes could not be saved.", retry: () => retryRef.current() });
+        else if (!pendingRef.current) markDirty(syncKey, false);
         throw error;
       } finally {
         setIsSaving(false);
@@ -306,7 +310,7 @@ export function useAutoSave(
       },
       discard: () => {
         if (timerRef.current) clearTimeout(timerRef.current);
-        pendingRef.current = false;
+        pendingRef.current = behindRef.current = false;
         heldRef.current = false;
         parkedRef.current = false;
         touchedRef.current = false;
