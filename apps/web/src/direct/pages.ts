@@ -16,9 +16,10 @@ import {
 import { session, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 import { kept } from "./saves";
+import { writer, writers, type Stamp } from "./writers";
 
 type Host = Pick<VaultClient, "getNote" | "listTree" | "listNotes" | "deleteNote">;
-type Pages = Required<Pick<VaultClient, "listNoteVersions" | "getNoteVersion" | "restoreNoteVersion" | "movePage" | "duplicatePage" | "trashPage" | "listTrash" | "restoreFromTrash" | "deleteFromTrash" | "uploadAttachment" | "copyAttachments">>;
+type Pages = Required<Pick<VaultClient, "listNoteVersions" | "getNoteVersion" | "restoreNoteVersion" | "movePage" | "duplicatePage" | "trashPage" | "listTrash" | "restoreFromTrash" | "deleteFromTrash" | "uploadAttachment" | "copyAttachments" | "getPageActivity">>;
 
 const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const ALL = 50_000, BATCH = 500; // the most one batch create takes
@@ -99,8 +100,15 @@ export function pagesOver(client: Host): Pages {
   const pages: Pages = {
     // ── history ───────────────────────────────────────────────────────────────
     listNoteVersions: async (id, { limit = 50, offset = 0 } = {}) => {
-      const page = await vault<{ versions: Row[]; total: number }>("GET", `${at(id)}/versions?limit=${Math.min(200, limit)}&offset=${offset}`);
-      return { versions: page.versions.map(version), total: page.total };
+      // A row is the page before a change, stamped by whoever made that change: who wrote a row stands on the one before it. So one more.
+      const size = Math.min(199, limit), page = await vault<{ versions: Row[]; total: number }>("GET", `${at(id)}/versions?limit=${size + 1}&offset=${offset}`);
+      const names = await writers(page.versions.map((v) => v.via));
+      return { versions: page.versions.slice(0, size).map((v, i) => ({ ...version(v), writer: writer(page.versions[i + 1], names) })), total: page.total };
+    },
+    /** Who wrote the page as it is now. (Comments and shares need a Prism Server.) */
+    getPageActivity: async (id) => {
+      const r = await vault<Rec & { lastUpdatedBy?: string; lastUpdatedVia?: string }>("GET", `${at(id)}?include_body=false`);
+      return { comments: [], shares: [], sharesVisible: false, lastEditor: writer({ actor: r.lastUpdatedBy, via: r.lastUpdatedVia }, await writers([r.lastUpdatedVia])), createdAt: r.createdAt, updatedAt: r.updatedAt ?? null };
     },
     getNoteVersion: async (id, ix) => version(await vault<Row>("GET", `${at(id)}/versions/${ix}`)),
     restoreNoteVersion: async (id, ix, ifUpdatedAt) => {
@@ -241,5 +249,6 @@ export function pagesOver(client: Host): Pages {
 }
 
 /** A version as `/api/records/:id/versions` answers it: a record's words, not a note's. */
-interface Row { body?: string | null; fields?: Record<string, unknown> | null; [k: string]: unknown }
-const version = ({ body, fields, ...rest }: Row): NoteVersion => toNoteVersion({ ...rest, metadata: fields, ...(body === undefined ? {} : { content: body }) });
+interface Row extends Stamp { body?: string | null; fields?: Record<string, unknown> | null; [k: string]: unknown }
+const version = ({ body, fields, actor: _actor, via: _via, ...rest }: Row): NoteVersion => // the stamps are ids: “writer” says them in words
+  toNoteVersion({ ...rest, metadata: fields, ...(body === undefined ? {} : { content: body }) });
