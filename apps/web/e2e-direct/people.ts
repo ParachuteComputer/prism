@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Browser, Locator, Page, Request, Route } from "@playwright/test";
+import type { Browser, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
@@ -26,6 +26,8 @@ const inside = (page: Page, site: Site) => page.evaluate((origin) => location.or
  *     stopped before it leaves. It opens no window, and no page inside itself, that could do it instead.
  *  3. The same for every redirect, but for a link's: a link carries nothing, and where it ends 1 holds again.
  *  4. If anything goes wrong, 2 stays in force.
+ * This holds for a page that uses the browser as it is. The hub's own page is given the password anyway:
+ * one that rewrites the browser's own functions, or sends by WebRTC, is not held.
  */
 async function answerHub(page: Page, hub: string, client: string, boxes: Array<[Locator, string]>, press: Locator): Promise<void> {
   const within = (url: string | undefined, ...origins: string[]) => origins.some((origin) => !!url?.startsWith(`${origin}/`));
@@ -35,30 +37,34 @@ async function answerHub(page: Page, hub: string, client: string, boxes: Array<[
   if (!within(page.url(), hub)) throw notHub(page.url());
 
   const context = page.context(), others = context.pages().filter((p) => p !== page);
+  for (const p of others) if ((await p.opener()) === page && !within(p.url(), client)) throw new Error("Not the hub: a window it opened");
+  // The walk has moved on when the browser has loaded the next page: not when this one says so.
+  let moved!: () => void, left = false; const gone = new Promise<void>((ok) => { moved = () => { left = true; ok(); }; });
   const guard = async (route: Route) => {
     const r = route.request(); let from: Page | undefined, frame = "", inner = true;
     try { from = r.frame().page(); frame = r.frame().url(); inner = !!r.frame().parentFrame(); } catch { /* a new window's first request: it has no page yet */ }
     // Other tabs, and the client once it is back, go where they like.
     if ((from && others.includes(from)) || within(frame, client) || within(r.headers().referer, client)) return route.fallback();
-    if (within(r.url(), hub, client) && !(r.isNavigationRequest() && (inner || from !== page))) return route.fallback();
+    const moves = r.isNavigationRequest(), elsewhere = moves && (inner || from !== page);
+    // A form's redirects are held by the policy, a script's change of page is not: with a password typed, only a form may leave.
+    const loose = moves && !!boxes.length && r.method() !== "POST" && !left;
+    if (within(r.url(), hub, client) && !elsewhere && !loose) return route.fallback();
     refuse(notHub(r.url())); await route.abort();
   };
   const failed = (r: Request) => { if (r.isNavigationRequest() && r.redirectedFrom() && !within(r.url(), hub, client)) refuse(notHub(r.url())); };
+  const told = (m: ConsoleMessage) => { if (m.text().startsWith("hub rule: ")) refuse(notHub(m.text().slice(10))); };
   // Redirects never reach `guard`, nor do sockets: the browser itself holds the page, and any empty one it makes, to this.
   const policy = `default-src ${hub} ${client} data: 'unsafe-inline' 'unsafe-eval'; worker-src 'none'; form-action ${hub} ${client}`;
-  await page.route("**/*", guard); await context.route("**/*", guard); context.on("requestfailed", failed); // the page's own routes would go before the context's
-  if (page.frames().length > 1) throw new Error("Not the hub: another page inside it");
+  await page.route("**/*", guard); await context.route("**/*", guard); context.on("requestfailed", failed); page.on("domcontentloaded", moved); page.on("console", told); // the page's own routes would go before the context's
   await button!.evaluate((_el, content) => {
     const meta = document.createElement("meta"); meta.httpEquiv = "Content-Security-Policy"; meta.content = content; document.head.append(meta);
     // Only this policy: what the page breaks of its own is its own affair.
-    document.addEventListener("securitypolicyviolation", (e) => { if (e.originalPolicy.includes("worker-src 'none'; form-action")) document.documentElement.dataset.refused = e.blockedURI || "a form"; });
-    document.documentElement.dataset.answered = "yes";
+    document.addEventListener("securitypolicyviolation", (e) => { if (e.originalPolicy.includes("worker-src 'none'; form-action")) console.debug(`hub rule: ${e.blockedURI || "a form"}`); });
   }, policy);
-  // Waited for until that page is really gone: a form answered twice waits for boxes that never come back.
-  const gone = page.waitForFunction(() => { const d = document.documentElement?.dataset; return d?.refused ? { to: d.refused } : !!d && !d.answered; }).then((h) => h.jsonValue()).then((end) => { if (typeof end === "object") refuse(notHub(end.to)); });
+  if (page.frames().length > 1) throw new Error("Not the hub: another page inside it");
   const go = async () => { for (const [i, [, text]] of boxes.entries()) await inputs[i]!.fill(text); await button!.click(); };
-  await Promise.race([Promise.all([gone, go()]), refused]); await Promise.race([refused, sleep(0)]);
-  context.off("requestfailed", failed); await context.unroute("**/*", guard); await page.unroute("**/*", guard); // not in a `finally`: see 4
+  await Promise.race([Promise.all([go(), gone]), refused, sleep(60_000).then(() => { throw new Error("The hub's page took the press and stayed."); })]); await Promise.race([refused, sleep(0)]);
+  context.off("requestfailed", failed); page.off("domcontentloaded", moved); page.off("console", told); await context.unroute("**/*", guard); await page.unroute("**/*", guard); // not in a `finally`: see 4
 }
 
 export async function throughHub(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {

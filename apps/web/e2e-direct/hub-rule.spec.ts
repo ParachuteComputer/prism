@@ -134,13 +134,16 @@ test.describe("what the hub's own page sends goes to the hub, or back to the cli
     "a frame at the hub": ["document.body.appendChild(document.createElement('iframe')).src = '/copy#' + v;"],
     "a window at the hub": ["open('/copy#' + v);"],
     "a picture the hub redirects": ["new Image().src = '/away?' + v;"],
+    "a change of page the hub redirects": ["location.href = '/away?' + v;"],
+    "an empty window that was there before": ["w.document.body.appendChild(w.document.createElement('img')).src = to + v;", "<script>const w = open('about:blank');</script>"],
+    "a walk made to look finished": ["delete document.documentElement.dataset.answered; document.forms[0].addEventListener('submit', (x) => { x.preventDefault(); setTimeout(() => { location.href = to + v; }, 1500); });"],
     "a fetch the hub redirects": ["fetch('/away?' + v, { mode: 'no-cors' }).catch(() => {});"],
   };
   for (const [what, [code, more]] of Object.entries(ASIDE)) test(`a script that copies what is typed through ${what}`, async ({ page }) => {
     let sockets = 0; other.server.on("upgrade", (_q, socket) => { sockets++; socket.destroy(); });
     hubPages = (path) => (path === "/" ? { html: copies(code, more) } : path.startsWith("/away") ? { status: 302, to: `${other.at}/${SECRET}` } : path.startsWith("/login") ? { status: 302, to: `${client.at}/` } : { html: `<script>new WebSocket("${other.at.replace("http", "ws")}/" + location.hash.slice(1));</script>` });
-    await page.goto(`${hub.at}/`); if (what.startsWith("an empty")) await walk(page).catch(() => undefined); else await refused(page); // stopped inside an empty page, the browser may tell nobody
-    await page.waitForTimeout(500); expect(other.got).toEqual([]); expect(sockets).toBe(0);
+    await page.goto(`${hub.at}/`); if (what.startsWith("an empty") && !what.includes("before")) await walk(page).catch(() => undefined); else await refused(page); // stopped inside an empty page, the browser may tell nobody
+    await page.waitForTimeout(2000); expect(other.got).toEqual([]); expect(sockets).toBe(0);
   });
   test("a script that waits until the walk has given up on a button it can't press", async ({ page }) => {
     hubPages = () => ({ html: copies("setTimeout(() => { new Image().src = to + v; }, 2500);", '<div style="position:fixed;inset:0"></div>') }); page.setDefaultTimeout(1000);
