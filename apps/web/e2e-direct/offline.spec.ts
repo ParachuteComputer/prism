@@ -268,6 +268,19 @@ test("the network comes back while a question about my words is still dying on t
   await ana.context.close();
 });
 
+test("a vault busy for a moment is asked again in seconds, however many pages my words are about", async ({ browser }) => {
+  const recs = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => api.make(`Busy/${n}`, `Busy ${n}.\n`))), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`); for (const [i, r] of recs.entries()) await waits(ana, r, `Busy ${i + 1}. More.\n`, `k${i}`, "");
+  await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
+  const busy = new Set<string>(); let on = true;
+  const front = (r: Route) => { if (!on || !recs.some((x) => r.request().url().includes(x.id))) return r.fallback(); busy.add(r.request().url()); return r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, json: {} }); };
+  await ana.context.route("**/api/records/**", front);
+  await ana.context.clock.install(); await ana.reopen(); await until("all asked", () => busy.size === recs.length); await expect(ana.page.getByTestId("other-access")).toBeVisible();
+  await sleep(500); on = false; await ana.page.clock.fastForward(10_000);
+  await until("all sent", async () => (await Promise.all(recs.map(async (r, i) => (await api.stored(r.id)).body === `Busy ${i + 1}. More.\n`))).every(Boolean));
+  await ana.context.close();
+});
+
 test("a hub that never answers a renewal: after a minute the page is shown from this device", async ({ browser }) => {
   const rec = await api.make("Hang/Hub", "Sorrel.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await readable(ana, rec.id, "Sorrel.");
@@ -280,14 +293,14 @@ test("a hub that never answers a renewal: after a minute the page is shown from 
   await ana.context.close();
 });
 
-test("deleting for good with no answer: it says it may have been done", async ({ browser }) => {
+test("deleting for good with no answer: it says to look, not that it was refused", async ({ browser }) => {
   const rec = await api.make("Hang/Trash", "Trash.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.context.clock.install(); await ana.reopen();
   await ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id), rec.id);
   let silent = 0; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
   const said = ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
   await until("asked", () => silent === 1); await ana.page.clock.fastForward(61_000);
-  expect(await said).toContain("may have been done");
+  expect(await said).toContain("Look at the page before you try again");
   await ana.context.close();
 });
 

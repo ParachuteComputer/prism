@@ -147,24 +147,25 @@ export function gather(): Promise<void> {
 }
 /** Three at a time, so the rest of the app keeps connections to the vault. Each is sent as soon as it is mine: one that gets no answer holds up none of the others (three that get none do, for a minute). */
 async function askAbout(pages: string[]): Promise<void> {
-  const me = scope(), left = [...new Set(pages)];
+  const me = scope(), left = [...new Set(pages)]; let silent = false;
   await Promise.all([0, 1, 2].map(async () => {
     for (let id = left.shift(); id !== undefined; id = left.shift()) {
-      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)); // null: no answer
-      if (scope() !== me) return;
+      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : e instanceof VaultRequestError && e.status === 401 ? undefined : null)); // null: no answer
+      if (scope() !== me || may === undefined) return; // signed out by the hub: signing in again asks
+      silent ||= may === null;
       if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === page); void flush(); }
       const ids = new Set(refused.as === me ? refused.ids : []);
       if (may === false) ids.add(page); else ids.delete(page);
       refused = { as: me, ids }; listeners.forEach((fn) => fn());
-      if (may === null && navigator.onLine) later();
     }
   }));
+  if (silent && navigator.onLine) later();
   listeners.forEach((fn) => fn()); // nothing left to ask about is news too
 }
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
-const later = () => { clearTimeout(again); again = setTimeout(() => { void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
+const later = () => { again ??= setTimeout(() => { again = undefined; void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
