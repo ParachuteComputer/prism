@@ -113,10 +113,15 @@ const elsewhere = () => { const me = scope(); return me ? parkedHere().filter((p
 export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0);
 /** The pages of theirs the vault said I may not read. No answer, or none yet, is not a no. */
 let refused = { as: "", ids: new Set<string>() };
-export const canDiscard = () => refused.ids.size > 0 && refused.as === scope();
-export function dropOtherAccess(): void {
-  const stays = <T extends { note: Note }>(all: T[]) => all.filter((w) => !refused.ids.has(w.note.id));
-  if (canDiscard()) for (const p of elsewhere()) keep(SAVES + p.scope, (k) => ({ waiting: stays(k.waiting), reviews: stays(k.reviews) }));
+const isRefused = (w: { note: Note }) => refused.as === scope() && refused.ids.has(w.note.id);
+/** How many of them can be let go. */
+export const discardable = () => elsewhere().reduce((n, p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return n + [...waiting, ...reviews].filter(isRefused).length; }, 0);
+/** Asked once more first: the vault may let me read them by now. False: it gave no answer, and nothing is gone. */
+export async function dropOtherAccess(): Promise<boolean> {
+  await gather();
+  const any = discardable() > 0;
+  if (any) for (const p of elsewhere()) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !isRefused(w)), reviews: k.reviews.filter((r) => !isRefused(r)) }));
+  return any || !elsewhere().length;
 }
 /** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
 function join(from: string, may: (id: string) => boolean): void {

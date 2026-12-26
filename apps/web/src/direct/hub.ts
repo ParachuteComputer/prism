@@ -105,7 +105,7 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   const before = scope();
   if (!renewing) await clearReadCache(); // access given anew: nothing kept under what was given before is shown again
   localStorage.setItem(SESSION, JSON.stringify(next));
-  if (renewing && scope() !== before) window.dispatchEvent(new Event("storage")); // renewed with other access than this page was read with: say so
+  if (renewing && scope() !== before) { void clearReadCache(); window.dispatchEvent(new Event("storage")); } // renewed with other access than this page was read with: say so
   localStorage.setItem(LAST, JSON.stringify({ hub: next.hub, vault: next.vault }));
   return next;
 }

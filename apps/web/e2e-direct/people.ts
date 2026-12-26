@@ -95,6 +95,14 @@ export async function throughHub(page: Page, stack: Stack, site: Site, who: Pers
  *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
 const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
 
+const NO_NET = "test:no-network";
+/** Playwright's WebKit opens no page at all while "offline", not even one a worker answers. There the wires are
+ *  cut instead, and the pages are told what a phone tells them. (That cuts everybody off: one browser at a time.) */
+export async function network(context: BrowserContext, yes: boolean, ...wires: Array<{ cut(yes: boolean): void }>): Promise<void> {
+  if (context.browser()!.browserType().name() !== "webkit") return context.setOffline(!yes);
+  for (const w of wires) w.cut(!yes);
+  for (const page of context.pages()) await page.evaluate(([k, on]) => { if (on) localStorage.removeItem(k); else localStorage.setItem(k, "1"); window.dispatchEvent(new Event(on ? "online" : "offline")); }, [NO_NET, yes] as const);
+}
 /** The worker has the app's files and answers for this page. */
 export const controlled = (page: Page) => page.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 60_000 });
 
@@ -102,9 +110,10 @@ export const controlled = (page: Page) => page.waitForFunction(() => !!navigator
 const atHub = new WeakMap<Person, Awaited<ReturnType<BrowserContext["cookies"]>>>();
 
 export type Someone = Awaited<ReturnType<typeof person>>;
-/** A person in their own browser, signed in, with every request it makes on record. */
-export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }) {
-  const context = await browser.newContext({ viewport }), page = await context.newPage();
+/** A person in their own browser, signed in, with every request it makes on record. Without the app's worker unless
+ *  a test is about it: in WebKit no request of a page that has one can be held or answered by a test. */
+export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }, { worker = false } = {}) {
+  const context = await browser.newContext({ viewport, serviceWorkers: worker ? "allow" : "block" }), page = await context.newPage();
   const requests: string[] = [], errors: string[] = [];
   context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));
   page.on("websocket", (w) => requests.push(`WS ${w.url().split("?")[0]}`));
@@ -117,20 +126,21 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
     addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
   });
   page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
+  if (worker && browser.browserType().name() === "webkit") await context.addInitScript((k) => Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => !localStorage.getItem(k) }), NO_NET);
   await context.addCookies(atHub.get(who) ?? []);
   await connect(page, stack, site, who);
   atHub.set(who, await context.cookies(stack.hub));
   const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
   const editor = page.locator(".prose-editor");
   const me = {
-    who, id, context, page, requests, errors, editor,
+    who, id, context, worker, page, requests, errors, editor,
     open: async (record: string) => { await me.page.goto(`${site.origin}/#page=${record}`); await me.page.reload(); await me.editor.waitFor(); await sleep(1500); },
     /** Close the tab, and open the app again, at a page or not, in a new one. */
     reopen: async (record?: string) => { const next = await context.newPage(); await me.page.close(); me.page = next; me.editor = next.locator(".prose-editor"); await next.goto(`${site.origin}/${record ? `#page=${record}` : ""}`); },
     /** Click at the end of a paragraph and type. */
     type: async (paragraph: string, text: string) => { await me.editor.locator(":scope > *", { hasText: paragraph }).first().click(); await me.page.keyboard.press("End"); await me.page.keyboard.type(text, { delay: 15 }); },
     text: async () => (await me.editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
-    offline: (yes: boolean) => context.setOffline(yes),
+    offline: (yes: boolean) => (worker ? network(context, !yes, site, stack) : context.setOffline(yes)),
   };
   return me;
 }

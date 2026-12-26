@@ -17,6 +17,7 @@ export async function connected(page: Page, site: Site, token: () => Promise<Ans
   await page.route((url) => url.origin !== site.origin, async (r) => {
     if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
     if (new URL(r.request().url()).pathname === "/oauth/token") return r.fulfill({ headers: CORS, contentType: "application/json", ...(await token()) });
+    if (new URL(r.request().url()).pathname === "/oauth/revoke") return r.fulfill({ status: 200, headers: CORS }); // carries no key of the vault's
     keys.push(r.request().headers().authorization ?? "");
     return r.fulfill({ status: 200, headers: CORS, contentType: "application/json", body: new URL(r.request().url()).searchParams.has("cursor") ? '{"records":[],"next_cursor":""}' : "[]" });
   });

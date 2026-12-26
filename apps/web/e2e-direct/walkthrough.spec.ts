@@ -50,7 +50,7 @@ if (process.env.PRISM_SHOTS === "1") {
       await page.evaluate(() => { const k = "prism-direct:session", s = JSON.parse(localStorage.getItem(k)!) as object; localStorage.setItem(k, JSON.stringify({ ...s, ended: true, refresh: "x", expires: 0 })); window.dispatchEvent(new Event("storage")); });
       await shot(page, "10-access-ended");
       // On a phone, with no network from the first moment.
-      const ben = await person(browser, stack, site, stack.people[1], { width: 390, height: 844 });
+      const ben = await person(browser, stack, site, stack.people[1], { width: 390, height: 844 }, { worker: true });
       await ben.open(plan.id); await controlled(ben.page); await sleep(3000); await ben.offline(true); await ben.reopen(plan.id); await ben.editor.waitFor();
       await shot(ben.page, "14-phone-offline"); await ben.type("Ask about the gate", " (from the garden, offline)"); await sleep(1500); await shot(ben.page, "15-phone-offline-edit");
       await ben.page.locator(".document-writing-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight)); await shot(ben.page, "16-phone-end-of-page");

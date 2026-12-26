@@ -34,10 +34,14 @@ self.addEventListener("install", (e) => e.waitUntil((async () => {
   await Promise.all(first.filter((path) => path !== "/direct.html").map(async (path) => cache.put(path, (named(path) && (await kept(path))) || (await get(path, !named(path))))));
 })()));
 
+/** Which version ran last: the only thing written here that is no file of the app. The order of the caches doesn't tell, for a version may never have run. */
+const NOTE = "prism-direct", RAN = "/version-that-ran";
 /** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
   // The version just before stays: a tab may have begun with it a moment ago, and ask for its files yet (`before`).
-  if (!self.registration.installing) for (const k of (await ours()).filter((k) => k !== CACHE).slice(0, -1)) await caches.delete(k);
+  const note = await caches.open(NOTE), ran = await (await note.match(RAN))?.text();
+  if (!self.registration.installing) for (const k of await ours()) if (k !== CACHE && k !== ran) await caches.delete(k);
+  await note.put(RAN, new Response(CACHE));
   await self.clients.claim();
 })()));
 self.addEventListener("message", (e) => {

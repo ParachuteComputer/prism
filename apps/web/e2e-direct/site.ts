@@ -8,7 +8,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".webmanifest": "application/manifest+json" };
-export interface Site { origin: string; requests: string[]; stop(): Promise<void> }
+export interface Site { origin: string; requests: string[]; /** No connection gets through, or all again. */ cut(yes: boolean): void; stop(): Promise<void> }
 /** As some hosts do: `pretty` sends /direct.html on to /direct, `startPage` answers a missing file with the start page and 200. */
 export async function serveSite(dir = BUILT, { pretty = false, startPage = false } = {}): Promise<Site> {
   if (!existsSync(join(dir, "direct.html"))) throw new Error("Build the direct client first: npm run build:direct -w @prism/web");
@@ -25,6 +25,7 @@ export async function serveSite(dir = BUILT, { pretty = false, startPage = false
     s.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
     createReadStream(file).pipe(s);
   });
+  let gone = false; server.on("connection", (c) => { if (gone) c.destroy(); });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, stop: () => new Promise((r) => { server.closeAllConnections(); server.close(() => r()); }) };
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, cut: (yes) => { gone = yes; if (yes) server.closeAllConnections(); }, stop: () => new Promise((r) => { server.closeAllConnections(); server.close(() => r()); }) };
 }
