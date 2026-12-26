@@ -403,6 +403,26 @@ test("22g. words typed during a slow save that ends in a question are in that qu
   await until("stored", async () => (await stored(rec.id)).body === "One. Mine. More.\n\nTwo.\n");
 });
 
+for (const clashes of [false, true]) {
+  test(`22h. signing out waits for the newest words too, sent after a slow save that ${clashes ? "ends in a question" : "goes well"}`, async ({ browser }) => {
+    const rec = await make(`Garden/Out ${clashes}`, "One.\n\nTwo.\n"), her = await person(browser, stack, site, stack.people[0]); await her.open(rec.id);
+    let sends = 0; const go: Array<() => void> = [];
+    await patches(her, async (r) => { if (++sends <= 2) await new Promise<void>((ok) => go.push(ok)); await r.continue().catch(() => undefined); });
+    await her.type("One.", " Mine."); await until("the slow save", () => sends === 1);
+    await her.page.keyboard.type(" More."); await sleep(3000); // autosave's own turn has come: it waits for the slow one
+    if (clashes) await call("PATCH", `/records/${rec.id}`, { body: "One. Theirs.\n\nTwo.\n", if_updated_at: rec.updatedAt });
+    await signOut(her.page); await sleep(500); go[0]!(); await until("the newest words are sent", () => sends === 2);
+    const out = her.page.getByRole("button", { name: "Connect to Parachute" }), ask = her.page.getByRole("alertdialog");
+    for (let i = 0; i < 15; i++) { assert.equal(await out.count() + await ask.count(), 0, "still sending: not out, and not asked yet"); await sleep(100); }
+    go[1]!();
+    if (clashes) await ask.getByRole("button", { name: "Sign out" }).click(); // it knows of the question
+    await out.waitFor();
+    if (!clashes) assert.equal((await stored(rec.id)).body, "One. Mine. More.\n\nTwo.\n");
+    else assert.ok(await her.page.evaluate(() => Object.entries(localStorage).some(([k, v]) => k.startsWith("prism-direct:saves:") && v.includes("One. Mine. More."))), "on this device");
+    await her.context.close();
+  });
+}
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();
