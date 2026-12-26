@@ -346,6 +346,39 @@ test("22c. an answered question leaves no alarm behind on the open page", async 
   await until("the alarm gone", async () => !(await alarm.count())); await open(ben);
 });
 
+// An IME, or a phone's keyboard: the word stays open until it is chosen, and a page put in over it breaks it off.
+test("22d. an answer that lands while a word is being composed waits for the whole word", async ({ browserName }) => {
+  const rec = await clash("Garden/Composing"); let land!: () => void; const landing = new Promise<void>((r) => { land = r; });
+  let sending = false; await first(ben, async (r) => { sending = true; await landing; await r.continue(); });
+  await ben.page.getByRole("button", { name: "Save page" }).click(); await until("sending", () => sending); await typeOn("");
+  await ben.editor.first().locator(":scope > *", { hasText: "One." }).first().click(); await ben.page.keyboard.press("End"); // in the very paragraph the answer is about
+  // Chromium's own IME input. WebKit has no way in for a test: there, the events an IME sends around the same letters.
+  const cdp = browserName === "chromium" ? await ben.context.newCDPSession(ben.page) : null; let word = "";
+  const shown = async () => (await ben.editor.first().innerText()).replace(/\n{2,}/g, "\n"); // the notice may show a copy of the page
+  const event = (type: string) => ben.editor.first().evaluate((el, [t, data]) => { el.dispatchEvent(new CompositionEvent(t!, { bubbles: true, data })); }, [type, word]);
+  const compose = async (letter: string) => { word += letter; if (cdp) await cdp.send("Input.imeSetComposition", { text: word, selectionStart: word.length, selectionEnd: word.length }); else await ben.page.keyboard.type(letter); };
+  if (!cdp) await event("compositionstart");
+  await compose("n"); land(); await until("answered", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo.\n");
+  for (const letter of "iji") { await sleep(700); assert.ok((await shown()).startsWith(`One. Mine.${word}\n`), `"${word}" on screen: ${await shown()}`); await compose(letter); }
+  if (cdp) await cdp.send("Input.insertText", { text: word }); else await event("compositionend");
+  // The paragraph was answered without this word, so it is asked about: whole, and once.
+  const mines = () => ben.page.evaluate((id) => Object.entries(localStorage).filter(([k]) => k.startsWith("prism-direct:saves:")).flatMap(([, v]) => (JSON.parse(v) as { reviews: Array<{ note: { id: string }; mine: string }> }).reviews.filter((r) => r.note.id === id).map((r) => r.mine)), rec.id);
+  await until("the whole word kept", async () => JSON.stringify(await mines()) === JSON.stringify(["One. Mine.niji\n\nTwo.\n"]));
+  await until("the answered page on screen", async () => (await shown()).startsWith("One. Mine.\n"));
+  await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep mine").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("stored", async () => (await stored(rec.id)).body === "One. Mine.niji\n\nTwo.\n"); await open(ben);
+});
+
+test("22e. a word whose box went away before it ended holds no answer up", async () => {
+  const rec = await clash("Garden/Broken off"), alarm = ben.page.locator('.document-save-footer [role="alert"]');
+  await ben.page.evaluate(() => { const box = document.body.appendChild(document.createElement("input")); box.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); box.remove(); });
+  await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("answered", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo.\n");
+  await until("the panel closed", async () => !(await ben.page.getByTestId("review").count()));
+  await ben.editor.first().locator(":scope > *", { hasText: "Two." }).first().click(); // on with the page
+  await until("the page goes on", async () => !(await alarm.count())); await open(ben);
+});
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();
