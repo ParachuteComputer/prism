@@ -12,31 +12,34 @@ export async function connect(page: Page, stack: Stack, site: Site, who: Person)
 /** Connected, asked of one document in one go: two questions could be answered by the page being left and the hub's. */
 const inside = (page: Page, site: Site) => page.evaluate((origin) => location.origin === origin && !!document.querySelector('[data-testid="direct-bar"]') && !document.querySelector('[data-testid="ended"]'), site.origin).catch(() => false);
 export async function throughHub(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
-  const has = (q: string) => page.locator(q).count().catch(() => 0);
+  const has = (what: string | Locator) => (typeof what === "string" ? page.locator(what) : what).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  /** Whatever else it was sent to gets no password and no press: asked again right before each. */
-  const hubOnly = () => { if (/^https?:/.test(page.url()) && new URL(page.url()).origin !== new URL(stack.hub).origin) throw new Error(`Not the hub: ${new URL(page.url()).origin}`); };
-  /** Press, then wait until that page is really gone: a form answered twice waits for boxes that never come back. */
-  const press = async (what: Locator) => {
-    hubOnly();
-    await page.evaluate(() => { document.documentElement.dataset.answered = "yes"; });
-    await what.click();
+  /** One box or button of one page, proved to be the hub's. It stays that page's: if another page takes
+   *  over, using it fails, where a selector would go on in whatever page is there by then. */
+  const ofHub = async (what: Locator) => {
+    const it = (await what.elementHandle())!, from = await it.evaluate((el) => el.ownerDocument.location.origin);
+    if (from !== new URL(stack.hub).origin) throw new Error(`Not the hub: ${from}`);
+    return it;
+  };
+  /** Fill, press, then wait until that page is really gone: a form answered twice waits for boxes that never come back. */
+  const answer = async (boxes: Array<[Locator, string]>, what: Locator) => {
+    const filled = await Promise.all(boxes.map(async ([box, text]) => [await ofHub(box), text] as const)), pressed = await ofHub(what);
+    for (const [box, text] of filled) await box.fill(text);
+    await pressed.evaluate((el) => { el.ownerDocument.documentElement.dataset.answered = "yes"; });
+    await pressed.click();
     await page.waitForFunction(() => !document.documentElement?.dataset.answered);
   };
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
     if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
-    hubOnly();
+    const passwords = page.locator('input[type="password"]'), signIn = page.getByRole("link", { name: "Sign in", exact: true });
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
-      const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
-      hubOnly(); await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
+      const next = randomBytes(12).toString("base64url"), old = who.password;
       who.password = next;
-      await press(button("Change password"));
-    } else if (await has('input[name="password"]')) {
-      hubOnly(); await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
-      await press(button("Sign in"));
-    } else if (await button("Approve").count().catch(() => 0)) await press(button("Approve"));
-    else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await press(page.getByRole("link", { name: "Sign in", exact: true }).first());
+      await answer([[passwords.nth(0), old], [passwords.nth(1), next], [passwords.nth(2), next]], button("Change password"));
+    } else if (await has('input[name="password"]')) await answer([[page.locator('input[name="username"]'), who.name], [page.locator('input[name="password"]'), who.password]], button("Sign in"));
+    else if (await has(button("Approve"))) await answer([], button("Approve"));
+    else if (await has(signIn)) await answer([], signIn.first());
     else await sleep(300);
   }
   throw new Error(`Never came back from the hub: ${page.url().split("?")[0]}`);
