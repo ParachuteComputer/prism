@@ -248,10 +248,46 @@ test("one page the vault never answers for holds up nothing else: my other words
   expect((await api.stored(stuck.id)).body).toBe("Stuck.\n"); expect(await onDevice(ana.page)).toContain("Stuck. More.");
   // Asked for once, however often the connection comes back meanwhile; and a late answer is an answer.
   for (let i = 0; i < 5; i++) await ana.page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await sleep(300); expect(asked).toHaveLength(1);
+  await ana.page.evaluate(() => (window as never as { prismClient: { getVaultInfo(): Promise<unknown> } }).prismClient.getVaultInfo()); // whatever those asked for left before this
+  expect(asked).toHaveLength(1);
   await ana.page.clock.fastForward(25_000); answer = true; await asked[0]!.fallback();
   await until("the late one", async () => (await api.stored(stuck.id)).body === "Stuck. More.\n");
   await expect(ana.page.getByTestId("other-access")).toHaveCount(0);
+  await ana.context.close();
+});
+
+test("the network comes back while a question about my words is still dying on the old one: it is asked again", async ({ browser }) => {
+  const rec = await api.make("Stall/Dying", "Dying.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`); await waits(ana, rec, "Dying. More.\n", "k1", "");
+  await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
+  const asked: Route[] = [];
+  await ana.context.route(`**/api/records/${rec.id}**`, (r) => (asked.push(r) > 1 ? r.fallback() : undefined));
+  await ana.reopen(); await until("asked", () => asked.length === 1); await expect(ana.page.getByTestId("other-access")).toBeVisible();
+  await ana.page.evaluate(() => window.dispatchEvent(new Event("online"))); await asked[0]!.abort();
+  await until("sent", async () => (await api.stored(rec.id)).body === "Dying. More.\n");
+  await ana.context.close();
+});
+
+test("a hub that never answers a renewal: after a minute the page is shown from this device", async ({ browser }) => {
+  const rec = await api.make("Hang/Hub", "Sorrel.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, "Sorrel.");
+  await ana.page.goto(`${site.origin}/theme-boot.js`);
+  await ana.page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), expires: 0 })), KEY);
+  let silent = 0; await ana.context.route("**/oauth/token", () => { silent++; });
+  await ana.context.clock.install(); await ana.reopen(rec.id); await until("asked", () => silent > 0); await sleep(1000);
+  await ana.page.clock.fastForward(61_000);
+  await expect(ana.editor).toContainText("Sorrel."); await expect(ana.page.getByText("Offline copy from")).toBeVisible();
+  await ana.context.close();
+});
+
+test("deleting for good with no answer: it says it may have been done", async ({ browser }) => {
+  const rec = await api.make("Hang/Trash", "Trash.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.context.clock.install(); await ana.reopen();
+  await ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id), rec.id);
+  let silent = 0; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
+  const said = ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
+  await until("asked", () => silent === 1); await ana.page.clock.fastForward(61_000);
+  expect(await said).toContain("may have been done");
   await ana.context.close();
 });
 

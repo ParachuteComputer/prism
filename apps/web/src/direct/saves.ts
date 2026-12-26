@@ -135,16 +135,17 @@ function join(from: string, may: (id: string) => boolean): void {
   const left = <T extends { key: string; mine: string; note: Note }>(all: T[], gone: T[]) => all.filter((a) => !(may(a.note.id) && gone.some((g) => g.key === a.key && g.mine === a.mine)));
   keep(from, (k) => ({ waiting: left(k.waiting, more.waiting), reviews: left(k.reviews, more.reviews) }));
 }
-let asking: { as: string; done: Promise<void> } | undefined;
+let asking: { as: string; done: Promise<void>; more?: boolean } | undefined;
 /** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read
- *  each. While that is under way, asking again is the same asking. */
+ *  each. Asked for again while that is under way (the network is back, more words came): once more when it ends. */
 export function gather(): Promise<void> {
   const as = scope();
   if (readsAll()) { for (const p of elsewhere()) join(SAVES + p.scope, () => true); listeners.forEach((fn) => fn()); return Promise.resolve(); }
-  if (asking?.as !== as) { const one = { as, done: askAbout(theirs().map((w) => w.id)).finally(() => { if (asking === one) asking = undefined; }) }; asking = one; }
-  return asking!.done;
+  if (asking?.as === as) { asking.more = true; return asking.done; }
+  const one: NonNullable<typeof asking> = { as, done: askAbout(theirs().map((w) => w.id)).finally(() => { if (asking !== one) return; asking = undefined; if (one.more && scope() === as) void gather(); }) };
+  asking = one; return one.done;
 }
-/** Three at a time, so the rest of the app keeps connections to the vault. Each is sent as soon as it is mine: one that gets no answer holds up none of the others. */
+/** Three at a time, so the rest of the app keeps connections to the vault. Each is sent as soon as it is mine: one that gets no answer holds up none of the others (three that get none do, for a minute). */
 async function askAbout(pages: string[]): Promise<void> {
   const me = scope(), left = [...new Set(pages)];
   await Promise.all([0, 1, 2].map(async () => {
@@ -155,6 +156,7 @@ async function askAbout(pages: string[]): Promise<void> {
       const ids = new Set(refused.as === me ? refused.ids : []);
       if (may === false) ids.add(page); else ids.delete(page);
       refused = { as: me, ids }; listeners.forEach((fn) => fn());
+      if (may === null && navigator.onLine) later();
     }
   }));
   listeners.forEach((fn) => fn()); // nothing left to ask about is news too
@@ -162,7 +164,7 @@ async function askAbout(pages: string[]): Promise<void> {
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
-const later = () => { clearTimeout(again); again = setTimeout(() => void flush(), Math.min(300_000, 2_000 * 2 ** waits++)); };
+const later = () => { clearTimeout(again); again = setTimeout(() => { void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */

@@ -9,7 +9,7 @@ import { cacheDelete, cacheDeleteScope, cachePut, clearReadCache, flushPendingCa
 import { scope, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
-const JSON_TYPE = "application/json", GONE = [403, 404, 410], LATE = 408;
+const JSON_TYPE = "application/json", GONE = [403, 404, 410], LATE = 504;
 export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
@@ -39,10 +39,11 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
  *  No answer in a minute (longer for a long text on a slow line) is none: nothing waits behind it for good. */
 export async function about<T>(id: string, method: "GET" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
   const at = scope(), over = new AbortController();
-  const late = setTimeout(() => over.abort(), 60_000 + (JSON.stringify(body)?.length ?? 0) / 10);
-  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body, over.signal); }
+  let late: ReturnType<typeof setTimeout> | undefined;
+  // A race, not only the signal: the hub may be the one that is silent. Its renewal is left to end by itself, for a new key it gave would be lost.
+  const minute = new Promise<never>((_, no) => { late = setTimeout(() => { no(new VaultRequestError(LATE, "The vault did not answer.")); over.abort(); }, 60_000 + (JSON.stringify(body)?.length ?? 0) / 10); });
+  try { return await Promise.race([vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body, over.signal), minute]); }
   catch (e) {
-    if (over.signal.aborted) throw new VaultRequestError(LATE, "The vault did not answer.");
     // A save refused with 403 says nothing about reading.
     if (e instanceof VaultRequestError && (method === "GET" ? GONE : GONE.slice(1)).includes(e.status)) await forgetPage(at, id);
     throw e;
