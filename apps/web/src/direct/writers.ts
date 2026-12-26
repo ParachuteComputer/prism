@@ -32,9 +32,9 @@ export function writers(vias: unknown[] = []): Promise<Names> {
 export function writer(stamp: Stamp | undefined, names: Names): WriterInfo {
   const actor = typeof stamp?.actor === "string" ? stamp.actor : "", via = typeof stamp?.via === "string" ? stamp.via : "";
   if (!actor && !via) return NOBODY;
-  const me = session(), named = names.get(via), mine = !!actor && actor === me?.user;
+  const me = session(), named = names.get(via), own = via === `key:${me?.clientId}`, mine = actor ? actor === me?.user : own;
   // By hand, in this app: this very key, or any other sign-in of Prism.
-  if (via === `key:${me?.clientId}` || named?.name === APP) return { kind: "person", name: mine ? null : "Someone else", self: mine };
+  if (own || named?.name === APP) return !actor && !own ? NOBODY : { kind: "person", name: mine ? null : "Someone else", self: mine };
   if (via.startsWith("key:")) return { kind: (named?.kind ?? stamp?.via_kind) === "agent" ? "agent" : "person", name: named?.name ?? "Another app", self: false };
   return { kind: "person", name: mine || !actor ? "Another app" : "Someone else", self: false };
 }

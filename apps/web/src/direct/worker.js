@@ -6,7 +6,7 @@
  * vault is kept by the read cache (offline.ts), which signing out empties.
  */
 /* global __BUILD__ */
-const { version, pages, first, later } = __BUILD__;
+const { version, pages, first, later, entry } = __BUILD__;
 const OURS = "prism-direct-", CACHE = OURS + version;
 const files = new Set([...first, ...later]);
 /** The same build output under the same name is the same file: a changed one gets another name. */
@@ -28,21 +28,26 @@ self.addEventListener("install", (e) => e.waitUntil((async () => {
   const cache = await caches.open(CACHE);
   // All of them or none: a build with a file missing is not installed, and the one before stays.
   await Promise.all(first.map(async (path) => cache.put(path, (named(path) && (await kept(path))) || (await get(path, !named(path))))));
+  // A host halfway through a deploy may still send the page before: that one asks for files this build doesn't have.
+  const page = await (await cache.match("/direct.html")).text();
+  if (!entry.every((path) => page.includes(path))) { await caches.delete(CACHE); throw new Error("direct.html is of another build"); }
 })()));
 
 /** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
-  for (const k of await ours()) if (k !== CACHE) await caches.delete(k);
+  // Not while a still newer one is filling its own: the last to start tidies up.
+  if (!self.registration.installing) for (const k of await ours()) if (k !== CACHE) await caches.delete(k);
   await self.clients.claim();
 })()));
 self.addEventListener("message", (e) => {
   if (e.data === "claim") e.waitUntil(self.clients.claim());
   if (e.data !== "start-now") return;
+  const port = e.ports[0], agreed = new Promise((r) => { port.onmessage = () => r(true); setTimeout(() => r(false), 5_000); });
   e.waitUntil((async () => {
     const open = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => pages.includes(new URL(c.url).pathname));
     const alone = open.length < 2;
-    e.ports[0]?.postMessage(alone);
-    if (alone) await self.skipWaiting();
+    port.postMessage(alone);
+    if (alone && (await agreed)) await self.skipWaiting(); // the page may have given up on us, and be running on the old files
   })());
 });
 

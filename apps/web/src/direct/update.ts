@@ -24,8 +24,10 @@ export async function startNewest(): Promise<boolean> {
     const taken = new Promise<true>((r) => sw.addEventListener("controllerchange", () => r(true), { once: true }));
     const { port1, port2 } = new MessageChannel();
     const alone = await within(2_000, new Promise<boolean>((r) => { port1.onmessage = (e) => r(e.data as boolean); waiting.postMessage("start-now", [port2]); }));
+    if (alone) port1.postMessage("go"); // without this word nothing happens: an answer after we gave up changes nothing
     if (alone === false) say("other-tabs"); // a page of this version is open elsewhere, perhaps mid-sentence
-    if (!alone || !(await within(5_000, taken))) return false;
+    if (!alone) return false;
+    if (!(await within(5_000, taken))) { void taken.then(() => say("ready")); return false; } // it still will, any moment
     location.reload();
     return true;
   } catch { return false; }

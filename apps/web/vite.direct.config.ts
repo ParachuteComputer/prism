@@ -50,7 +50,7 @@ function installable(): Plugin {
         const hash = createHash("sha256").update(JSON.stringify([first, later])).update(html.source).update(manifest);
         for (const file of PUBLIC) hash.update(readFileSync(here(`./public${file}`)));
         // "/" and "/direct" are how static hosts also serve direct.html.
-        const build = { version: hash.digest("hex").slice(0, 16), pages: ["/", "/direct", "/direct.html"], first, later };
+        const build = { version: hash.digest("hex").slice(0, 16), pages: ["/", "/direct", "/direct.html"], first, later, entry: [...new Set(String(html.source).match(/\/assets\/[^"']+/g) ?? [])] };
         this.emitFile({ type: "asset", fileName: "direct.webmanifest", source: manifest });
         this.emitFile({ type: "asset", fileName: "direct-sw.js", source: readFileSync(here("./src/direct/worker.js"), "utf8").replace("= __BUILD__", () => `= ${JSON.stringify(build)}`) });
       },

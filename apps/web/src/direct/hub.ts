@@ -41,6 +41,8 @@ function grantOf(s: Session): string {
 export const scope = () => { const s = session(); return s ? `direct:${s.hub}:${s.vault}:${s.user}${grantOf(s)}` : ""; };
 /** The person at a vault, whatever their access. */
 export const personOf = (of: string) => { const i = of.lastIndexOf(NARROWER); return i < 0 ? of : of.slice(0, i); };
+/** May this key read every page of the vault (writing or not)? A key held to some types may not. */
+export const readsAll = () => { const s = session(), less = s ? grantOf(s) : ""; return !!s && (!less || (JSON.parse(decodeURIComponent(less.slice(1))) as unknown[]).every((v) => v === "read" || v === "write" || v === "admin")); };
 /** A scope as a person reads it: "garden at hub.example". The vault's name stands in it as written. */
 export const placeOf = (of: string) => { const m = /^direct:(https?:\/\/(?:\[[^\]]+\]|[^/:]+)(?::\d+)?):(.+):[^:]*$/.exec(of); return m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault"; };
 export const vaultUrl = () => { const s = session(); if (!s) throw new VaultRequestError(401, "Signed out."); return `${s.hub}/vault/${encodeURIComponent(s.vault)}`; };
@@ -79,6 +81,8 @@ export async function finishSignIn(): Promise<void> {
 const OVER = ["invalid_grant", "invalid_client", "unauthorized_client"];
 const good = (s: Session | null, refused?: string) => s && s.access !== refused && s.expires - 30_000 > Date.now();
 
+const revoke = (who: Pick<Session, "hub" | "clientId">, token: string) => fetch(`${who.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, token }), signal: AbortSignal.timeout(5_000), keepalive: true }).then(() => undefined, () => undefined);
+
 async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>): Promise<Session> {
   const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, ...grant }) });
   const said = (await r.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null;
@@ -86,6 +90,7 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   // grant nobody holds any more, and touches nothing.
   const now = session(), renewing = grant.grant_type === "refresh_token";
   if (renewing && now?.refresh !== grant.refresh_token) {
+    if (said?.refresh_token && now?.clientId !== who.clientId) void revoke(who, said.refresh_token); // a key nobody holds is no key left open
     const same = now && now.hub === who.hub && now.vault === who.vault && now.user === who.user; // nobody is handed another person's key
     if (same && good(now)) return now;
     throw new VaultRequestError(same ? 503 : 401, same ? "The key changed meanwhile." : "Signed out.");
@@ -117,10 +122,13 @@ export async function key(refused?: string): Promise<string> {
 }
 
 export async function signOut(): Promise<void> {
-  // Under the renewal lock: a key being renewed right now must not put the session back.
-  const s = await navigator.locks.request("prism-direct:key", async () => { const was = session(); localStorage.removeItem(SESSION); return was; });
+  // Not after a renewal the hub may never answer: `take` finds the session gone and puts nothing back.
+  const s = session();
+  localStorage.removeItem(SESSION);
   await clearReadCache(); // what the app remembers of this vault here: pages, searches, open folders, the calendar. Before the hub, which may not answer
-  if (s) await fetch(`${s.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: s.clientId, token: s.refresh }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+  // A renewal under way may still end within a moment, and its key be ended with this one.
+  await navigator.locks.request("prism-direct:key", { signal: AbortSignal.timeout(5_000) }, async () => undefined).catch(() => undefined);
+  if (s) await revoke(s, s.refresh);
   location.assign(location.pathname);
 }
 

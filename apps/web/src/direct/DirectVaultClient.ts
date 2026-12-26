@@ -11,8 +11,8 @@ const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
 const seen = new Map<string, Note>();
-/** This device just wrote it. */
-const remember = (note: Note) => { seen.set(note.id, note); void keepPage(scope(), note); return note; };
+/** This device just wrote it. `who`: whose scope it was when the write began, not who is here when it ends. */
+const remember = (who: string, note: Note) => { seen.set(note.id, note); void keepPage(who, note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -75,18 +75,18 @@ const records: VaultClient = {
     seen.set(id, value);
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
-  createNote: async (p) => remember(toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
+  createNote: async (p) => remember(scope(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
     if (options?.expectedScope !== undefined && options.expectedScope !== scope()) throw new VaultRequestError(403, "You are signed in as somebody else now.");
-    const { content, path, metadata } = p;
+    const { content, path, metadata } = p, who = scope();
     let note: Note | undefined;
-    if (path !== undefined || metadata !== undefined) note = remember(toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
+    if (path !== undefined || metadata !== undefined) note = remember(who, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
     if (content !== undefined) {
       const last = seen.get(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
       const rev = p.ifUpdatedAt ?? last.updatedAt!;
       // No text to compare with means "both sides changed everything": it asks, it never overwrites.
       note = await save(last, content, { rev, body: p.baseContent ?? (rev === last.updatedAt ? last.content : "") });
-      if (!(note as { _queued?: boolean })._queued) remember(note);
+      if (!(note as { _queued?: boolean })._queued) remember(who, note);
     }
     return note ?? directVaultClient.getNote(id);
   },
@@ -98,7 +98,7 @@ const records: VaultClient = {
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
   hasPendingWritesFor: async (id) => [...kept().waiting, ...kept().reviews].some((w) => w.note.id === id),
-  deleteNote: async (id) => { await vault("DELETE", at(id)); await forgetPage(id); },
+  deleteNote: async (id) => { const who = scope(); await vault("DELETE", at(id)); await forgetPage(who, id); },
   search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
   getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().map((t) => ({ tag: t.name, count: t.count })),

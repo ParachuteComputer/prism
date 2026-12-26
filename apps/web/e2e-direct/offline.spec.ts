@@ -31,6 +31,32 @@ const inCaches = (page: Page) => page.evaluate(async () => {
   for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) out.push(r.url);
   return out;
 });
+const KEY = "prism-direct:session", GRANT = `~${encodeURIComponent(JSON.stringify(["read", "write", { grant: "g1" }]))}`;
+/** Words of this person that wait on the device since they had other access. */
+const waits = (ana: Someone, r: Awaited<ReturnType<Api["make"]>>, mine: string, key: string, access: string) => ana.page.evaluate(([at, w]) => {
+  const { waiting } = JSON.parse(localStorage.getItem(at) ?? '{"waiting":[]}') as { waiting: unknown[] };
+  localStorage.setItem(at, JSON.stringify({ waiting: [...waiting, w], reviews: [] }));
+}, [`prism-direct:saves:direct:${stack.hub}:garden:${ana.id}${access}`, { key, note: { id: r.id, path: r.path, content: "" }, mine, base: { rev: r.updatedAt, body: r.body } }] as const);
+/** A key that says it opens less. The throwaway hub gives whole keys only, so the vault sees the whole one, and refuses a reader's writes here. */
+async function heldTo(ana: Someone, claims: Record<string, unknown>): Promise<void> {
+  const whole = await ana.page.evaluate((k) => (JSON.parse(localStorage.getItem(k)!) as { access: string }).access, KEY), less = jwt(ana.id, claims);
+  await ana.page.evaluate(([k, access]) => localStorage.setItem(k!, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k!)!) as object), access, expires: Date.now() + 9e6 })), [KEY, less] as const);
+  await ana.context.route("**/vault/garden/api/**", (r) => (claims.permissions === undefined && r.request().method() === "PATCH"
+    ? r.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, json: { error: "insufficient_scope" } })
+    : r.continue({ headers: { ...r.request().headers(), authorization: `Bearer ${whole}` } })));
+}
+/** Another tab connects as somebody else: the same key under another name, for only the name matters here. */
+async function somebodyElse(ana: Someone): Promise<Page> {
+  const other = await ana.context.newPage(); await other.goto(`${site.origin}/theme-boot.js`);
+  await other.evaluate((k) => localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), user: "somebody-else" })), KEY);
+  await sleep(300); return other;
+}
+/** The keys of the pages kept for reading, all or those that hold a text. */
+const copies = (page: Page, text = "") => page.evaluate(async (t) => {
+  const db = await new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open("prism-read-cache"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const all = await new Promise<Array<{ key: string; body: string }>>((ok, no) => { const r = db.transaction("bodies").objectStore("bodies").getAll(); r.onsuccess = () => ok(r.result as never); r.onerror = () => no(r.error); });
+  db.close(); return all.filter((r) => r.body.includes(t)).map((r) => r.key);
+}, text);
 const readable = async (who: Someone, id: string, text: string) => { await who.open(id); await controlled(who.page); await until("the page is kept", async () => (await onDevice(who.page)).includes(text)); };
 
 test("opened with no network: the page read before is there, the list too, and an edit is sent once when back", async ({ browser }, info) => {
@@ -129,7 +155,7 @@ test("a second person on the device, connected without the first one signing out
   await ana.page.evaluate(() => history.replaceState(null, "", "/")); // not back to her page, which the second person may open for themselves
   await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), ended: true })); window.dispatchEvent(new Event("storage")); }); // "Connect again", and somebody else does
   await ana.context.clearCookies();
-  await ana.page.getByRole("button", { name: "Connect again" }).click(); await throughHub(ana.page, site, stack.people[1]);
+  await ana.page.getByRole("button", { name: "Connect again" }).click(); await throughHub(ana.page, stack, site, stack.people[1]);
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.page.getByTestId("direct-bar")).toContainText("Offline");
   await sleep(1500);
@@ -146,7 +172,7 @@ test("the same person with less access: pages and words from before are not show
   await readable(ana, rec.id, secret);
   await ana.offline(true); await ana.type(secret, " more"); await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send");
   const key = "prism-direct:session", whole = await ana.page.evaluate((k) => localStorage.getItem(k)!, key);
-  for (const claims of [{ scope: "vault:garden:read" }, { scope: "vault:garden:read vault:garden:write", permissions: { scoped_tags: ["bed"] } }, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } }]) {
+  for (const claims of [{ scope: "vault:garden:read vault:garden:write", permissions: { scoped_tags: ["bed"] } }, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } }]) {
     const less = JSON.stringify({ ...(JSON.parse(whole) as object), access: jwt(ana.id, claims) });
     await ana.page.evaluate(([k, v]) => localStorage.setItem(k!, v!), [key, less] as const);
     await ana.reopen(rec.id);
@@ -163,14 +189,86 @@ test("the same person with less access: pages and words from before are not show
 });
 
 test("words typed with less access join the whole vault's once there is full access", async ({ browser }) => {
-  const rec = await api.make("Wide/Join", "Join.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  const rec = await api.make("Wide/Join", "Join.\n\nTwo.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.open(rec.id);
-  await ana.page.evaluate(([user, hub, r]) => {
-    const w = { key: "k1", note: { id: r!.id, path: r!.path, content: "" }, mine: "Join. Typed.\n", base: { rev: r!.updatedAt, body: r!.body } };
-    localStorage.setItem(`prism-direct:saves:direct:${hub}:garden:${user}~${encodeURIComponent(JSON.stringify(["read", "write", { grant: "g1" }]))}`, JSON.stringify({ waiting: [w], reviews: [] }));
-  }, [ana.id, stack.hub, rec] as const);
+  // Two texts under one key, from one tab whose access changed twice: neither may go missing.
+  await waits(ana, rec, "Join. Typed.\n\nTwo.\n", "k1", GRANT); await waits(ana, rec, "Join.\n\nTwo. Too.\n", "k1", "");
   await ana.page.reload();
-  await until("sent", async () => (await api.stored(rec.id)).body === "Join. Typed.\n");
+  await until("sent", async () => (await api.stored(rec.id)).body === "Join. Typed.\n\nTwo. Too.\n");
+  await ana.context.close();
+});
+
+test("no room to bring words together: the app opens all the same, and they are still there", async ({ browser }) => {
+  const rec = await api.make("Wide/Full", "Full.\n"), ana = await person(browser, stack, site, stack.people[0]), long = `Full. ${"word ".repeat(40_000)}`;
+  await ana.open(rec.id); await waits(ana, rec, long, "k1", GRANT);
+  await ana.page.evaluate(() => { let n = 4_000_000; for (let s = "x".repeat(n); n > 1000;) { try { localStorage.setItem(`fill${n}`, s); } catch { /* full */ } n = Math.floor(n / 2); s = s.slice(0, n); } for (let n2 = 0, i = 0; i < localStorage.length && n2 < 60_000; i++) { const k = localStorage.key(i)!; const l = localStorage.getItem(k)!.length; if (k.startsWith("fill") && l < 70_000) { localStorage.removeItem(k); n2 += l; i = -1; } } });
+  await ana.page.reload();
+  await expect(ana.editor).toContainText("Full."); await expect(ana.page.getByTestId("other-access")).toContainText("1 unsent change");
+  expect(await onDevice(ana.page)).toContain(long.slice(0, 1000));
+  await ana.context.close();
+});
+
+test("held to some types: words about a page the vault still shows me go out, the others are counted and can be discarded", async ({ browser }) => {
+  const mine = await api.make("Held/Mine", "Mine.\n"), gone = await api.make("Held/Gone", "Rowan.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.open(mine.id); await waits(ana, mine, "Mine. More.\n", "k1", ""); await waits(ana, gone, "Rowan. More.\n", "k2", "");
+  await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
+  await ana.context.route(`**/api/records/${gone.id}**`, (r) => r.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: {} }));
+  await ana.reopen(mine.id);
+  await until("sent", async () => (await api.stored(mine.id)).body === "Mine. More.\n");
+  await ana.reopen(mine.id); await expect(ana.editor).toContainText("Mine. More.");
+  const again = ana.page.getByTestId("other-access"); await expect(again).toContainText("1 unsent change");
+  expect(await ana.page.locator("body").innerText()).not.toContain("Rowan");
+  await again.getByRole("button", { name: "Discard" }).click(); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
+  await expect(again).toHaveCount(0); expect(await onDevice(ana.page)).not.toContain("Rowan");
+  expect((await api.stored(gone.id)).body).toBe("Rowan.\n"); expect(ana.errors).toEqual([]);
+  await ana.context.close();
+});
+
+test("only reading from now on: my unsent words are shown to me, with the reason", async ({ browser }) => {
+  const rec = await api.make("Held/Read", "Read.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.open(rec.id); await waits(ana, rec, "Read. My words.\n", "k1", "");
+  await heldTo(ana, { scope: "vault:garden:read" });
+  await ana.reopen(rec.id);
+  await ana.page.getByTestId("needs-review").click();
+  await expect(ana.page.getByRole("dialog", { name: "Needs review" })).toContainText("You can’t edit this page any more. Your text:Read. My words.");
+  await expect(ana.page.getByTestId("other-access")).toHaveCount(0);
+  await ana.context.close();
+});
+
+test("a save still under way when somebody else connects is not kept under their name", async ({ browser }) => {
+  const rec = await api.make("Late/Save", "Damson.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.open(rec.id);
+  let go = () => {}, seen = false; const held = new Promise<void>((r) => { go = r; });
+  await ana.page.route("**/api/records/**", async (r) => { if (r.request().method() !== "PATCH") return seen ? undefined : r.continue(); const a = await r.fetch(); seen = true; // no reading after: only the save can have kept it
+    await held; return r.fulfill({ response: a }); });
+  await ana.type("Damson.", " more"); await until("under way", () => seen);
+  const other = await somebodyElse(ana); go();
+  await until("the first person's copies are gone", async () => !(await copies(other)).some((k) => k.includes(ana.id)));
+  await sleep(3000); expect(await copies(other, "Damson")).toEqual([]);
+  await ana.context.close();
+});
+
+test("a tab left open from the first person keeps nothing of the second, once they signed out", async ({ browser }) => {
+  const rec = await api.make("Late/Tab", "Cornel.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.context.addInitScript(() => { window.requestIdleCallback = ((f: () => void) => setTimeout(f, 1900)) as never; }); // a busy phone: what was read is written later
+  await ana.page.goto(site.origin); await ana.page.reload(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await (await somebodyElse(ana)).close();
+  const third = await ana.context.newPage(); await third.goto(site.origin); await third.getByRole("button", { name: "Account menu" }).click();
+  await ana.page.evaluate((id) => (window as never as { prismClient: { getNote(id: string): Promise<unknown> } }).prismClient.getNote(id).then(() => undefined), rec.id);
+  await third.getByRole("menuitem", { name: "Sign out" }).click(); await expect(third.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
+  await sleep(5000); expect(await copies(third)).toEqual([]);
+  await ana.context.close();
+});
+
+test("signing out while the hub never answers a renewal: the device is emptied all the same", async ({ browser }) => {
+  const secret = `Service ${randomBytes(6).toString("hex")}`, rec = await api.make("Late/Renew", `${secret}\n`), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, secret);
+  let asked = false; await ana.context.route("**/oauth/token", () => { asked = true; }); // never answered
+  await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), expires: 0 })); void (window as never as { prismClient: { getTags(): Promise<unknown> } }).prismClient.getTags().catch(() => undefined); });
+  await until("asked", () => asked);
+  await signOut(ana.page);
+  await until("emptied", async () => !(await onDevice(ana.page)).includes(secret), 4_000);
+  await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible({ timeout: 20_000 });
   await ana.context.close();
 });
 

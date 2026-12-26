@@ -6,7 +6,7 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { NARROWER, personOf, scope, vault } from "./hub";
+import { personOf, readsAll, scope, vault } from "./hub";
 import { keepPage } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
@@ -101,20 +101,38 @@ export function park(audience: string, note: Note | undefined, id: string, mine:
   const entry: Waiting = { key: `${id}|parked|${tab}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
   keep(SAVES + audience, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
+/** Read past `shown`: that remembers one place, and is what the screen compares with. */
+const onDisk = (at: string): Kept => JSON.parse(localStorage.getItem(at) ?? "null") as Kept | null ?? EMPTY;
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
 export function parkedHere(): Array<{ scope: string; count: number }> {
-  return Object.keys(localStorage).filter((k) => k.startsWith(SAVES)).flatMap((k) => { const { waiting, reviews } = kept(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice(SAVES.length), count }] : []; });
+  return Object.keys(localStorage).filter((k) => k.startsWith(SAVES)).flatMap((k) => { const { waiting, reviews } = onDisk(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice(SAVES.length), count }] : []; });
 }
-/** My own unsent words from when I had other access here. They hold page text, so with less access they are counted, not shown. */
-export const fromOtherAccess = () => { const me = scope(); return me ? parkedHere().filter((p) => p.scope !== me && personOf(p.scope) === personOf(me)).reduce((n, p) => n + p.count, 0) : 0; };
-/** Access to the whole vault again covers whatever was typed with less: those words join mine, and are judged like any others. */
-export function gather(): void {
-  const mine = place();
-  if (!scope() || mine.includes(NARROWER)) return;
-  for (const from of Object.keys(localStorage).filter((k) => k.startsWith(mine + NARROWER))) {
-    const more = kept(from), fresh = <T extends { key: string }>(all: T[], next: T[]) => [...all, ...next.filter((n) => !all.some((a) => a.key === n.key))];
-    keep(mine, (k) => ({ waiting: fresh(k.waiting, more.waiting), reviews: fresh(k.reviews, more.reviews) }));
-    localStorage.removeItem(from);
+/** Where my own unsent words from when I had other access here are. */
+const elsewhere = () => { const me = scope(); return me ? parkedHere().filter((p) => p.scope !== me && personOf(p.scope) === personOf(me)) : []; };
+/** They hold page text, so while I may not read those pages they are counted, not shown. */
+export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0);
+export const dropOtherAccess = () => { for (const p of elsewhere()) keep(SAVES + p.scope, () => EMPTY); };
+/** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
+function join(from: string, may: (id: string) => boolean): void {
+  const more = onDisk(from), mine = place();
+  const joined = <T extends { key: string; mine: string; note: Note }>(all: T[], next: T[]) => [...all, ...next.filter((n) => may(n.note.id) && !all.some((a) => a.key === n.key && a.mine === n.mine)).map((n) => (all.some((a) => a.key === n.key) ? { ...n, key: `${n.note.id}|${crypto.randomUUID()}` } : n))];
+  // Never in neither place. No room for both: they stay where they are, and are counted.
+  try { keep(mine, (k) => ({ waiting: joined(k.waiting, more.waiting), reviews: joined(k.reviews, more.reviews) })); } catch { return; }
+  const left = <T extends { key: string; mine: string; note: Note }>(all: T[], gone: T[]) => all.filter((a) => !(may(a.note.id) && gone.some((g) => g.key === a.key && g.mine === a.mine)));
+  keep(from, (k) => ({ waiting: left(k.waiting, more.waiting), reviews: left(k.reviews, more.reviews) }));
+}
+/** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read each. */
+export async function gather(): Promise<void> {
+  const me = scope(), all = readsAll();
+  for (const p of elsewhere()) {
+    const from = SAVES + p.scope;
+    if (all) { join(from, () => true); continue; }
+    const { waiting, reviews } = onDisk(from);
+    for (const id of new Set([...waiting, ...reviews].map((w) => w.note.id))) {
+      const mayRead = await read(id).then(() => true, () => false);
+      if (scope() !== me) return;
+      if (mayRead) join(from, (x) => x === id);
+    }
   }
 }
 

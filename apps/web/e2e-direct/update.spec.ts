@@ -65,6 +65,33 @@ test("a broken deploy is not installed: a missing file answered with the start p
   } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a host halfway through a deploy, with the page before: not installed, and the version that works stays", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(moving.origin); await controlled(page);
+    newVersion(dir, "half"); const at = join(dir, "direct-sw.js"); writeFileSync(at, readFileSync(at, "utf8").replace(/"entry":\["\/assets\/[^"]+"/, '"entry":["/assets/direct-newer.js"'));
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined, () => undefined));
+    await until("tried", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !r!.installing)));
+    expect(await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting))).toBe(false);
+    expect(await page.evaluate(() => caches.keys())).toHaveLength(1);
+  } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a new version that answers after the page went on without it doesn’t take over", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(moving.origin); await controlled(page); newVersion(dir, "slow");
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
+    const waiting = () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting));
+    await until("waiting", waiting);
+    const ask = (go: boolean) => page.evaluate((say) => navigator.serviceWorker.getRegistration().then((r) => new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = (e) => { if (say) c.port1.postMessage("go"); ok(e.data); }; r!.waiting!.postMessage("start-now", [c.port2]); })), go);
+    expect(await ask(false)).toBe(true); await sleep(1500); expect(await waiting()).toBe(true);
+    await ask(true); await until("taken over", async () => !(await waiting()));
+  } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a host that sends /direct.html on to /direct: installable, and it opens with no network at any of its addresses", async ({ browser }) => {
   const pretty = await serveSite(BUILT, { pretty: true }), context = await browser.newContext(), page = await context.newPage();
   try {

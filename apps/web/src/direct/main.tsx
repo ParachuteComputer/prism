@@ -62,15 +62,16 @@ async function start() {
   const me = session();
   startOffline();
   if (!me) { root.render(<SignIn problem={problem} />); return; }
-  gather();
+  const send = () => void gather().then(flush);
+  send(); // brought together before the first page is drawn; and not left waiting for the live socket, which a network may block
   initializeSettings();
   useAgentChatStore.getState().bindScope(scope());
   installExternalImageProxy({ fetch: answer, apiOrigin: () => "", attachmentsOnly: true });
   const page = new URLSearchParams(location.hash.slice(1)).get("page");
   const initialTab: InitialTab | undefined = page ? { id: page, title: "Page", type: "document" } : undefined;
-  window.addEventListener("online", () => void flush());
+  window.addEventListener("online", send);
   const here = { vault: me.vault, hub: hubName(me.hub), scope: scope() }, account = connection(here);
-  const live = liveSource(() => void flush());
+  const live = liveSource(send);
   root.render(
     <PlatformProvider value="web">
       <VaultClientProvider client={directVaultClient}>

@@ -40,17 +40,20 @@ export async function keepPage(at: string, note: Note): Promise<void> {
   if (at && scope() === at) await cachePut(key, JSON.stringify(plain), JSON_TYPE);
   if (scope() !== at) await cacheDelete(key);
 }
-export const forgetPage = (id: string) => cacheDelete(`${scope()}|${pageKey(id)}`);
+export const forgetPage = (at: string, id: string) => cacheDelete(`${at}|${pageKey(id)}`);
 /** The vault's list is what this person may see now: a page it no longer names is not kept. */
 export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));
 
 /** At the start of the app. Nobody signed in: nothing stays, whatever an earlier tab left behind. */
 export function startOffline(): void {
   setProtectedCacheKeys([]); // no page is pinned here: the cache may always make room
-  const at = scope();
-  if (!at) { void clearReadCache(); return; }
-  void sweepReadCache();
-  // Another tab signed out, or in as somebody else: what this one still holds in hand goes too.
-  window.addEventListener("storage", () => { if (scope() !== at) void cacheDeleteScope(at); });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && scope() === at) void flushPendingCacheWrites(); }); // a phone may end the app now
+  let at = scope();
+  if (at) void sweepReadCache(); else void clearReadCache();
+  // Another tab signed out, or in as somebody else, and perhaps out again: what this one still holds in hand goes too.
+  window.addEventListener("storage", () => {
+    const was = at; at = scope();
+    if (at === was) return;
+    if (!at) void clearReadCache(); else if (was) void cacheDeleteScope(was);
+  });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && at && scope() === at) void flushPendingCacheWrites(); }); // a phone may end the app now
 }
