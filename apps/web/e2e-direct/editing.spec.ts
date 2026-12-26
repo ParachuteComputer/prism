@@ -395,7 +395,7 @@ test("22f. a letter typed while the words before it are on their way to a second
 });
 
 test("22g. words typed during a slow save that ends in a question are in that question", async () => {
-  const rec = await make("Garden/Slow", "One.\n\nTwo.\n"); await ben.open(rec.id); let sending = false;
+  const rec = await make("Garden/Slow clash", "One.\n\nTwo.\n"); await ben.open(rec.id); let sending = false;
   await first(ben, async (r) => { sending = true; await call("PATCH", `/records/${rec.id}`, { body: "One. Theirs.\n\nTwo.\n", if_updated_at: rec.updatedAt }); await sleep(4000); await r.continue(); }); // longer than autosave waits
   await ben.type("One.", " Mine."); await until("sending", () => sending); await ben.page.keyboard.type(" More.");
   await until("the whole text asked about", async () => JSON.stringify(await asked(rec.id)) === JSON.stringify(["One. Mine. More.\n\nTwo.\n"])); await open(ben);
