@@ -417,6 +417,8 @@ test("real workspace sharing keeps the dialog and invitation draft across respon
   await expect(page.getByLabel("Invite people", { exact: true })).toHaveValue(
     "draft@example.test",
   );
+  // Focus goes back to the button that stands there: wait until the wide header has replaced the narrow one.
+  await expect(page.locator("button.tabbar-labelled[data-prism-share-trigger]")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("button", { name: "Share", exact: true }),
