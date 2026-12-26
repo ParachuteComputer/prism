@@ -7,6 +7,7 @@ import { sendWithRebase } from "../../lib/sync/rebase";
 import type { Note } from "../../lib/types";
 
 let autosaveInstances = 0;
+const NOT_SENT = "Your draft is saved on this device for review in the original workspace. It has not been sent.";
 
 /**
  * Every mounted autosave, by note id — so an out-of-band write (restoring a
@@ -182,6 +183,8 @@ export function useAutoSave(
   const parkedRef = useRef(false);
   /** The last save was kept on the device (a clash, or no access any more), but the editor was typed on while it was under way: those words are in no save yet. */
   const behindRef = useRef(false);
+  /** No access: a draft waits on the device, and what is typed after it can only wait behind it, not be "saved". */
+  const refusedRef = useRef(false);
   /** A save failed, or the draft was parked for review: remote content must not replace what is on screen. */
   const heldRef = useRef(false);
   // Shared sync state (NP-OF-01): debounced edits count as "Saving…" and a
@@ -238,12 +241,12 @@ export function useAutoSave(
         if (result?._merged) mergedAtRef.current = result.updatedAt ?? null;
         lastContentRef.current = content;
         wroteRef.current = true;
-        heldRef.current = false;
+        heldRef.current = refusedRef.current = refusedRef.current && queuedRef.current;
         parkedRef.current = false;
         if (!pendingRef.current) touchedRef.current = false;
         reportSaveFailure(syncKey, null);
         if (!pendingRef.current) markDirty(syncKey, false);
-        setLastSaved(new Date());
+        if (refusedRef.current) setSaveError(NOT_SENT); else setLastSaved(new Date());
         savedCallback.current?.(content);
       } catch (error) {
         // Failed writes must not become the baseline for later saves.
@@ -255,7 +258,8 @@ export function useAutoSave(
           try {
             await client.preserveDraft(noteId, content, sourceScope);
             stillTyped();
-            setSaveError("Your draft is saved on this device for review in the original workspace. It has not been sent.");
+            refusedRef.current = true;
+            setSaveError(NOT_SENT);
           } catch {
             setSaveError("Your draft could not be saved on this device. Keep this page open and copy your changes before leaving.");
           }
@@ -313,7 +317,7 @@ export function useAutoSave(
       },
       discard: () => {
         if (timerRef.current) clearTimeout(timerRef.current);
-        pendingRef.current = behindRef.current = false;
+        pendingRef.current = behindRef.current = refusedRef.current = false;
         heldRef.current = false;
         parkedRef.current = false;
         touchedRef.current = false;

@@ -162,6 +162,11 @@ for (const closed of [false, true]) {
     await expect.poll(async () => JSON.parse((await drafts(page)).at(-1)?.body ?? "{}").content ?? "").toContain("FIRST_WORDS LATER_WORDS");
     // The refused text waits for review, and the newer one behind it: neither is sent.
     expect((await drafts(page)).map((d) => d.state)).toEqual(["blocked", "queued"]);
+    if (!closed) {
+      await page.clock.runFor(3_000);
+      await expect(page.locator(".document-save-footer")).toContainText("It has not been sent.");
+      await expect(page.locator(".document-save-footer")).not.toContainText(/Saved \d/);
+    }
     expect(await page.evaluate(() => (window as any).sends)).toBe(1);
   });
 }
