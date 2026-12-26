@@ -4,7 +4,7 @@
  * the same paragraph, keep both texts on this device and ask. No answer: wait here, on disk.
  * Nothing is ever forced.
  */
-import { discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
+import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
 import { scope, vault } from "./hub";
 import { toNote, type Rec } from "./records";
@@ -150,19 +150,46 @@ export const drop = (key: string) => keep(place(), (k) => ({ ...k, waiting: k.wa
 /** A question is over. Words typed since may wait under the same key: they stay. */
 const answered = (at: string, key: string) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => r.key !== key) }));
 const ifClash = (e: unknown) => { if (!(e instanceof VaultRequestError && e.status === 409)) throw e; };
+// A word being composed (an IME, a phone's keyboard) is broken off by a page put in over it: that waits for the whole word.
+let composing: EventTarget | null = null, wordEnds: ReturnType<typeof setTimeout> | undefined;
+const afterWord = new Set<() => void>();
+// The editor reads the finished word a moment after the event (ProseMirror: 20 ms).
+const wordOver = () => { clearTimeout(wordEnds); wordEnds = setTimeout(() => { composing = null; for (const fn of [...afterWord]) { afterWord.delete(fn); fn(); } }, 100); };
+window.addEventListener("compositionstart", (e) => { clearTimeout(wordEnds); composing = e.target; }, true);
+window.addEventListener("compositionend", wordOver, true);
+// Its box went away and no end was ever told: whoever goes on somewhere else isn't composing there any more.
+window.addEventListener("focusin", (e) => { if (composing && e.target !== composing) wordOver(); }, true);
+
+/** A question about this page is over: an open editor still parked on it goes on from the page as it is now. */
+async function catchUp(id: string): Promise<void> {
+  const parked = () => editorSaveState(id) === "parked";
+  if (!parked()) return;
+  // The newest page a question about this one has met.
+  const met = () => kept().reviews.filter((q) => q.note.id === id).map((q) => q.key + q.rev).join();
+  let now: Note | null, before: string;
+  do {
+    // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
+    // Merged: the editor is no longer parked, and the page comes into it around the caret like any other change.
+    while (parked() && !composing && hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
+    if (!parked()) return;
+    // Read only now: those words may have met a page that had moved on again. Typed on, or asked again, during the read? Once more.
+    before = met(); now = await read(id).catch(() => null);
+  } while (!composing && (hasUnsentTyping(id) || met() !== before));
+  if (!parked()) return;
+  if (composing) { afterWord.add(() => void catchUp(id).then(() => noteChanged(id), () => undefined)); return; } // a failed save says so in the editor
+  discardPendingSaves(id);
+  // Into the open editor, not a new one: whoever is typing again must not lose the caret, and the letters after it.
+  if (!now || !applyInPlace(id, now.content, now.updatedAt)) useUIStore.getState().bumpNoteRevision(id);
+}
 async function close(at: string, review: Review): Promise<void> {
-  const id = review.note.id, parked = editorSaveState(id) === "parked";
+  const id = review.note.id;
   // Only this very text: autosave may put a longer one under the same question at any moment.
   const over = (q: Review) => keep(at, (k) => ({ ...k, reviews: k.reviews.filter((r) => !(r.key === q.key && r.mine === q.mine)) }));
   over(review);
   // A longer one is there already? Judge it against the page as it is now, under a key of its own.
   const longer = kept(at).reviews.find((r) => r.key === review.key);
   if (longer) await deliver(at, { key: `${id}|${crypto.randomUUID()}`, note: longer.note, mine: longer.mine, base: { rev: longer.from, body: longer.base } }).catch(ifClash).then(() => over(longer), () => undefined); // not sent: it stays a question
-  if (parked) {
-    // Typed on since the question was shown or sent? Those words go their own way: merged, asked about or waiting.
-    while (hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
-    discardPendingSaves(id); useUIStore.getState().bumpNoteRevision(id);
-  }
+  await catchUp(id);
   noteChanged(id);
 }
 /** Give up my side of a question. */

@@ -1,34 +1,99 @@
 import { randomBytes } from "node:crypto";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
 /** From the client's own connect screen through the hub's own pages, back to the app. */
 export async function connect(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
-  if (!page.url().startsWith(site.origin) || !(await page.getByRole("button", { name: "Connect to Parachute" }).count())) await page.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=${stack.vault}`);
+  if (!at(page, site.origin) || !(await page.getByRole("button", { name: "Connect to Parachute" }).count())) await page.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=${stack.vault}`);
   await page.getByRole("button", { name: "Connect to Parachute" }).click();
-  await throughHub(page, site, who);
+  await throughHub(page, stack, site, who);
 }
-export async function throughHub(page: Page, site: Site, who: Person): Promise<void> {
-  const has = (q: string) => page.locator(q).count().catch(() => 0);
+/** Is the page at this origin? As the browser says, not the page: its own scripts can't change the answer.
+ *  With the slash, so that a longer port, a name before an "@", blob:, data: and about: are all somewhere else. */
+const at = (page: Page, origin: string) => page.url().startsWith(`${origin}/`);
+const notHub = (url: string) => new Error(`Not the hub: ${/^\w+:\/\/[^/?#]*/.exec(url)?.[0] ?? url.split(":")[0]}`);
+/** Connected, asked of one document in one go: two questions could be answered by the page being left and the hub's. */
+const inside = (page: Page, site: Site) => page.evaluate((origin) => location.origin === origin && !!document.querySelector('[data-testid="direct-bar"]') && !document.querySelector('[data-testid="ended"]'), site.origin).catch(() => false);
+
+/**
+ * THE RULE for passwords and presses on the way through the hub. It is held here and nowhere else;
+ * hub-rule.spec.ts tries every way round it.
+ *  1. A password is typed, and a button or link pressed, only in a page the browser says is at the hub's
+ *     own origin (scheme, host and port), and only in that very page: if another takes over, nothing is.
+ *  2. From then until the walk has moved on, what that page sends, by form, button, link or script, goes to
+ *     the hub's origin, or to the client's, the one place the hub sends people back to. To any other it is
+ *     stopped before it leaves. It opens no window, and no page inside itself, that could do it instead.
+ *  3. The same for every redirect, but for a link's: a link carries nothing, and where it ends 1 holds again.
+ *  4. If anything goes wrong, 2 stays in force.
+ * This holds for a page that uses the browser as it is. The hub's own page is given the password anyway:
+ * one that rewrites the browser's own functions, sends by WebRTC, or opened a socket to elsewhere before
+ * the walk came to it, is not held.
+ */
+async function answerHub(page: Page, hub: string, client: string, boxes: Array<[Locator, string]>, press: Locator): Promise<void> {
+  const within = (url: string | undefined, ...origins: string[]) => origins.some((origin) => !!url?.startsWith(`${origin}/`));
+  let refuse!: (why: Error) => void; const refused = new Promise<never>((_ok, no) => { refuse = no; }); refused.catch(() => undefined);
+  const [button, ...inputs] = await Promise.all([press, ...boxes.map(([box]) => box)].map(async (l) => (await l.elementHandle())!));
+  // Asked after the elements are in hand: they are this page's, and die with it.
+  if (!within(page.url(), hub)) throw notHub(page.url());
+
+  const context = page.context(), others = context.pages().filter((p) => p !== page);
+  for (const p of others) if ((await p.opener()) === page && !within(p.url(), client)) throw new Error("Not the hub: a window it opened");
+  if (await page.opener()) throw new Error("Not the hub: the window that opened it can listen");
+  // The walk has moved on when the browser has loaded the next page: not when this one says so.
+  let moved!: () => void, left = false; const gone = new Promise<void>((ok) => { moved = () => { left = true; ok(); }; });
+  const guard = async (route: Route) => {
+    const r = route.request(); let from: Page | undefined, frame = "", inner = true;
+    try { from = r.frame().page(); frame = r.frame().url(); inner = !!r.frame().parentFrame(); } catch { /* a new window's first request: it has no page yet */ }
+    // Other tabs, and the client once it is back, go where they like.
+    if ((from && others.includes(from)) || within(frame, client) || within(r.headers().referer, client)) return route.fallback();
+    const moves = r.isNavigationRequest(), elsewhere = moves && (inner || from !== page);
+    // A form's redirects are held by the policy, a script's change of page is not: with a password typed, only a form may leave.
+    const loose = moves && !!boxes.length && r.method() !== "POST" && !left;
+    if (within(r.url(), hub, client) && !elsewhere && !loose) return route.fallback();
+    refuse(notHub(r.url())); await route.abort();
+  };
+  const failed = (r: Request) => { if (r.isNavigationRequest() && r.redirectedFrom() && !within(r.url(), hub, client)) refuse(notHub(r.url())); };
+  const told = (m: ConsoleMessage) => { if (m.text().startsWith("hub rule: ")) refuse(notHub(m.text().slice(10))); };
+  // Redirects never reach `guard`, nor do sockets: the browser itself holds the page, and any empty one it makes, to this.
+  const policy = `default-src ${hub} ${client} data: 'unsafe-inline' 'unsafe-eval'; worker-src 'none'; form-action ${hub} ${client}`;
+  await page.route("**/*", guard); await context.route("**/*", guard); context.on("requestfailed", failed); page.on("domcontentloaded", moved); page.on("console", told); // the page's own routes would go before the context's
+  await button!.evaluate((_el, content) => {
+    const meta = document.createElement("meta"); meta.httpEquiv = "Content-Security-Policy"; meta.content = content; document.head.append(meta);
+    // Only this policy: what the page breaks of its own is its own affair.
+    document.addEventListener("securitypolicyviolation", (e) => { if (e.originalPolicy.includes("worker-src 'none'; form-action")) console.debug(`hub rule: ${e.blockedURI || "a form"}`); });
+  }, policy);
+  if (page.frames().length > 1) throw new Error("Not the hub: another page inside it");
+  const go = async () => { for (const [i, [, text]] of boxes.entries()) await inputs[i]!.fill(text); await button!.click(); };
+  await Promise.race([Promise.all([go(), gone]), refused, sleep(60_000).then(() => { throw new Error("The hub's page took the press and stayed."); })]); await Promise.race([refused, sleep(0)]);
+  context.off("requestfailed", failed); page.off("domcontentloaded", moved); page.off("console", told); await context.unroute("**/*", guard); await page.unroute("**/*", guard); // not in a `finally`: see 4
+}
+
+export async function throughHub(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
+  const has = (what: string | Locator) => (typeof what === "string" ? page.locator(what) : what).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const answer = (boxes: Array<[Locator, string]>, press: Locator) => answerHub(page, stack.hub, site.origin, boxes, press);
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
-    if (page.url().startsWith(site.origin)) { if (await page.getByTestId("direct-bar").count().catch(() => 0) && !(await page.getByTestId("ended").count().catch(() => 0))) return; await sleep(250); continue; }
+    if (at(page, site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
+    if (!at(page, stack.hub)) throw notHub(page.url());
+    const passwords = page.locator('input[type="password"]'), signIn = page.getByRole("link", { name: "Sign in", exact: true });
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
-      const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
-      await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
+      const next = randomBytes(12).toString("base64url");
+      await answer([[passwords.nth(0), who.password], [passwords.nth(1), next], [passwords.nth(2), next]], button("Change password"));
       who.password = next;
-      await button("Change password").click();
-    } else if (await has('input[name="password"]')) {
-      await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
-      await button("Sign in").click();
-    } else if (await button("Approve").count().catch(() => 0)) await button("Approve").click();
-    else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await page.getByRole("link", { name: "Sign in", exact: true }).first().click();
-    await sleep(300);
+    } else if (await has('input[name="password"]')) await answer([[page.locator('input[name="username"]'), who.name], [page.locator('input[name="password"]'), who.password]], button("Sign in"));
+    else if (await has(button("Approve"))) await answer([], button("Approve"));
+    else if (await has(signIn)) await answer([], signIn.first());
+    else await sleep(300);
   }
   throw new Error(`Never came back from the hub: ${page.url().split("?")[0]}`);
 }
+
+/** WebKit writes this console line, which Playwright counts as a page error, for every fetch to another
+ *  origin that comes to nothing: the page was left meanwhile, or a test cut the connection. Nothing was
+ *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
+const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
 
 export type Someone = Awaited<ReturnType<typeof person>>;
 /** A person in their own browser, signed in, with every request it makes on record. */
@@ -37,7 +102,15 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
   const requests: string[] = [], errors: string[] = [];
   context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));
   page.on("websocket", (w) => requests.push(`WS ${w.url().split("?")[0]}`));
-  page.on("pageerror", (e) => errors.push(String(e)));
+  // What the page itself threw, told by the page, the same way in every engine.
+  await context.exposeBinding("pageThrew", (_from, what: string) => { errors.push(what); });
+  await context.addInitScript(() => {
+    const tell = (what: unknown) => void (window as never as { pageThrew(w: string): Promise<void> }).pageThrew(String(what)).catch(() => {});
+    // "ResizeObserver loop…" is a browser's notice, not an error (clientErrors.ts in packages/core leaves it out too).
+    addEventListener("error", (e) => { if (e instanceof ErrorEvent && !e.message.startsWith("ResizeObserver loop")) tell(e.error ?? e.message); });
+    addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
+  });
+  page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
   await connect(page, stack, site, who);
   const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
   const editor = page.locator(".prose-editor");

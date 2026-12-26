@@ -270,7 +270,7 @@ test("connected as: the vault and hub are named; access that ends says so, keeps
   await expect(ana.page.getByTestId("ended")).toContainText("Your access to garden ended.", { timeout: 30_000 });
   await ana.type("One.", " And these.");
   await ana.page.getByRole("button", { name: "Connect again" }).click(); // at once: autosave has not run yet
-  await throughHub(ana.page, site, ana.who);
+  await throughHub(ana.page, stack, site, ana.who);
   await until("every word sent", async () => (await api.stored(rec.id)).body === "One. Unsent words. And these.\n", 40_000);
 });
 
@@ -299,8 +299,9 @@ test("two tabs left behind by a sign-out each keep their own words for the same 
 
 test("signing out with words that can't be sent asks first, and leaves no key and no page text of others behind", async () => {
   const rec = await api.make("Who/Out", "One.\n"); await ana.open(rec.id);
-  await ana.offline(true); await ana.type("One.", " Offline words."); await until("waiting", () => ana.page.getByTestId("waiting").count()); await ana.offline(false);
+  await ana.offline(true); await ana.type("One.", " Offline words."); await until("waiting", () => ana.page.getByTestId("waiting").count());
   await ana.page.route("**/api/records/*", (r) => (r.request().method() === "PATCH" ? r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, body: "{}" }) : r.continue()));
+  await ana.offline(false); // only now: the words go out the moment there is a connection
   await signOut(ana.page);
   const ask = ana.page.getByRole("alertdialog"); await expect(ask).toContainText("1 change has not reached garden.");
   await ask.getByRole("button", { name: "Sign out" }).click();

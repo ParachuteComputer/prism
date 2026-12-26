@@ -1,0 +1,48 @@
+/**
+ * The two walks a phone's browser is most likely to break, on their own so a run names them: out to the hub
+ * and back, and words typed with no connection that go out after the page is loaded again. Each leaves a
+ * picture of where it ended (test-results/direct).
+ */
+import { expect, test } from "@playwright/test";
+import { person, throughHub, until } from "./people";
+import { serveSite, type Site } from "./site";
+import { recordsApi, sleep, startParachute, type Api, type Stack } from "./stack";
+
+let stack: Stack, site: Site, api: Api;
+test.beforeAll(async () => { stack = await startParachute(); site = await serveSite(); api = recordsApi(stack); });
+test.afterAll(async () => { await site?.stop(); await stack?.stop(); });
+
+test("sign-in and back: from a page's own address through the hub to that same page, as yourself", async ({ page }, info) => {
+  const rec = await api.make("Journey/Bed", "Dig the long bed.\n"), who = stack.people[0];
+  await page.goto(`${site.origin}/#page=${rec.id}`);
+  await page.getByLabel("Hub address").fill(stack.hub); await page.getByLabel("Vault").fill(stack.vault);
+  await page.getByRole("button", { name: "Connect to Parachute" }).click();
+  await throughHub(page, stack, site, who);
+  expect(page.url()).toBe(`${site.origin}/#page=${rec.id}`); // no code left in the address
+  await expect(page.locator(".prose-editor")).toContainText("Dig the long bed.");
+  await page.reload(); // the key is kept: no second trip
+  await expect(page.locator(".prose-editor")).toContainText("Dig the long bed.");
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await expect(page.getByTestId("connected-to")).toHaveText(`Connected to garden at ${new URL(stack.hub).host}`);
+  await page.screenshot({ path: info.outputPath("signed-in.png") });
+});
+
+test("offline edit, page loaded again: the words are sent, once, and are on screen", async ({ browser }, info) => {
+  const rec = await api.make("Journey/Offline", "One.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.open(rec.id); await ana.offline(true); await ana.type("One.", " Two.");
+  await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send");
+  await ana.page.screenshot({ path: info.outputPath("offline.png") });
+  await ana.page.goto("about:blank"); await ana.offline(false); // the page is gone before the connection is back
+  expect((await api.stored(rec.id)).body).toBe("One.\n");
+  const before = ana.requests.length;
+  await ana.page.goto(`${site.origin}/#page=${rec.id}`);
+  await until("sent after loading again", async () => (await api.stored(rec.id)).body === "One. Two.\n");
+  await expect(ana.editor).toContainText("One. Two.");
+  await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
+  await sleep(3000); // longer than autosave waits
+  expect(ana.requests.slice(before).filter((r) => r.startsWith("PATCH "))).toHaveLength(1);
+  expect((await api.stored(rec.id)).body).toBe("One. Two.\n");
+  expect(ana.errors).toEqual([]);
+  await ana.page.screenshot({ path: info.outputPath("sent.png") });
+  await ana.context.close();
+});

@@ -30,6 +30,7 @@ jobs:
   #   pull_request run skips everything: that exact code was just tested.
   # - Browser fixtures run only when their inputs change: they start only the web app (vite
   #   --mode fixture) and import apps/web, packages/core and apps/server/test/fixtures/parity-blocks.
+  #   The direct client's suite follows the same switch: it is built from apps/web and packages/core.
   #   Editing this workflow does not count, so CI-only changes don't pay ~220 browser minutes.
   # Anything it can't determine (manual runs, a new branch, an API error, a >300-file compare)
   # falls back to running everything.
@@ -159,23 +160,76 @@ jobs:
           path: apps/web/test-results/
           retention-days: 7
 
+  e2e-direct:
+    # The direct client (apps/web/src/direct: Prism on a Parachute vault, no Prism Server) against a
+    # real, throwaway hub and vault, in Chromium and in Safari's engine. The vault is parachute-core at
+    # the commit in e2e-direct/parachute-core.ref: that file is a browser input, so moving the pin runs this.
+    name: direct client (${{ matrix.browser }})
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm ci
+      - name: Get the pinned Parachute
+        run: |
+          # From the commit, not the file: a link there is only its text. The shell drops line ends and
+          # NULs from what it reads, so git compares the whole file: the id and one line end, nothing else.
+          file=HEAD:apps/web/e2e-direct/parachute-core.ref
+          pin="$(git cat-file blob "$file" | head -c 40)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] && [ "$(echo "$pin" | git hash-object --stdin)" = "$(git rev-parse "$file")" ] \
+            || { echo "parachute-core.ref must hold one full commit id and nothing else"; exit 1; }
+          core="$RUNNER_TEMP/parachute-core"
+          git init -q "$core" && cd "$core"
+          git fetch -q --depth 1 https://github.com/ParachuteComputer/parachute-core "$pin"
+          git checkout -q FETCH_HEAD
+          bun install --frozen-lockfile
+          echo "PARACHUTE_CORE=$core" >> "$GITHUB_ENV"
+          echo "BUN=$(command -v bun)" >> "$GITHUB_ENV"
+      - name: Install Playwright ${{ matrix.browser }}
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+        working-directory: apps/web
+      - name: Direct client on a real vault
+        run: npm run test:direct -w @prism/web -- --project=${{ matrix.browser }}
+      - name: Keep the pictures of sign-in and the offline edit, and traces of any failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: direct-${{ matrix.browser }}
+          path: apps/web/test-results/
+          retention-days: 7
+
   e2e:
     name: e2e toolchain (no vault)
-    needs: [changes, e2e-shards]
+    needs: [changes, e2e-shards, e2e-direct]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every browser shard to pass (or a deliberate skip)
+      - name: Require every browser job to pass (or a deliberate skip)
         env:
-          RESULT: ${{ needs.e2e-shards.result }}
+          SHARDS: ${{ needs.e2e-shards.result }}
+          DIRECT: ${{ needs.e2e-direct.result }}
           GATE: ${{ needs.changes.result }}
           BROWSER: ${{ needs.changes.outputs.browser }}
         run: |
-          if [ "$GATE" = success ] && [ "$BROWSER" = false ] && [ "$RESULT" = skipped ]; then
-            echo "Browser fixtures skipped: no browser inputs changed."; exit 0
+          if [ "$GATE" = success ] && [ "$BROWSER" = false ] && [ "$SHARDS" = skipped ] && [ "$DIRECT" = skipped ]; then
+            echo "Browser tests skipped: no browser inputs changed."; exit 0
           fi
-          test "$RESULT" = success
+          echo "fixtures: $SHARDS, direct client: $DIRECT"
+          test "$SHARDS" = success && test "$DIRECT" = success
 
   rust:
     name: cargo check · test
