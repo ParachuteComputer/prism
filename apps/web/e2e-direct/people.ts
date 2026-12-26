@@ -34,9 +34,9 @@ export async function throughHub(page: Page, stack: Stack, site: Site, who: Pers
     if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
     const passwords = page.locator('input[type="password"]'), signIn = page.getByRole("link", { name: "Sign in", exact: true });
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
-      const next = randomBytes(12).toString("base64url"), old = who.password;
+      const next = randomBytes(12).toString("base64url");
+      await answer([[passwords.nth(0), who.password], [passwords.nth(1), next], [passwords.nth(2), next]], button("Change password"));
       who.password = next;
-      await answer([[passwords.nth(0), old], [passwords.nth(1), next], [passwords.nth(2), next]], button("Change password"));
     } else if (await has('input[name="password"]')) await answer([[page.locator('input[name="username"]'), who.name], [page.locator('input[name="password"]'), who.password]], button("Sign in"));
     else if (await has(button("Approve"))) await answer([], button("Approve"));
     else if (await has(signIn)) await answer([], signIn.first());

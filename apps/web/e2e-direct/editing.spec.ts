@@ -423,6 +423,16 @@ for (const clashes of [false, true]) {
   });
 }
 
+test("22i. signing out takes along what is typed while its own last save is under way", async ({ browser }) => {
+  const rec = await make("Garden/Out last", "One.\n\nTwo.\n"), her = await person(browser, stack, site, stack.people[0]); await her.open(rec.id);
+  let sending = false, go!: () => void; const held = new Promise<void>((ok) => { go = ok; });
+  await first(her, async (r) => { sending = true; await held; await r.continue(); });
+  await her.type("One.", " Mine."); await signOut(her.page); await until("the last save", () => sending);
+  await her.type("One. Mine.", " More."); go();
+  await her.page.getByRole("button", { name: "Connect to Parachute" }).waitFor();
+  assert.equal((await stored(rec.id)).body, "One. Mine. More.\n\nTwo.\n"); await her.context.close();
+});
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();
