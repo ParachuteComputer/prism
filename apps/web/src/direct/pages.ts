@@ -22,7 +22,6 @@ import { writer, writers, type Stamp } from "./writers";
 type Host = Pick<VaultClient, "getNote" | "listTree" | "listNotes" | "deleteNote">;
 type Pages = Required<Pick<VaultClient, "listNoteVersions" | "getNoteVersion" | "restoreNoteVersion" | "movePage" | "duplicatePage" | "trashPage" | "listTrash" | "restoreFromTrash" | "deleteFromTrash" | "uploadAttachment" | "copyAttachments" | "getPageActivity">>;
 
-const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const ALL = 50_000, BATCH = 500; // the most one batch create takes
 /** The vault's own machine word for a refusal (`vault` puts the answer into the message). */
 const said = (e: unknown, word: string) => e instanceof VaultRequestError && e.message.includes(`"${word}"`);
@@ -231,7 +230,7 @@ export function pagesOver(client: Host): Pages {
       const form = new FormData();
       form.append("file", file, file.name);
       const up = await vault<{ path: string; size: number; mimeType: string; original_name?: string }>("POST", "/storage/upload", form);
-      const row = await vault<{ id: string }>("POST", `${at(id)}/attachments`, { path: up.path, mimeType: up.mimeType, original_name: up.original_name ?? file.name });
+      const row = await about<{ id: string }>(id, "POST", "/attachments", { path: up.path, mimeType: up.mimeType, original_name: up.original_name ?? file.name });
       return { id: row.id, url: `/api/storage/${up.path}`, name: file.name, mimeType: up.mimeType, size: up.size };
     },
     /** A copy names the same files: tie them to it too, and they stay when the first page goes. */
@@ -242,7 +241,7 @@ export function pagesOver(client: Host): Pages {
       for (const path of named) {
         if (mine.has(path)) continue;
         const name = path.slice(path.indexOf("/") + 1);
-        try { await vault("POST", `${at(id)}/attachments`, { path, mimeType: MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream" }); copied++; }
+        try { await about(id, "POST", "/attachments", { path, mimeType: MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream" }); copied++; }
         catch { errors++; }
       }
       return { copied, failed: 0, skipped: 0, errors, more: false };

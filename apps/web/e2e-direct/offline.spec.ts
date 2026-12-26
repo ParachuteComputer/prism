@@ -397,6 +397,7 @@ test("an answer from before a sign-out is not kept, though the same person is co
   const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await connect(other, stack, site, stack.people[0]);
   land(); await came; await sleep(2500);
   expect((await copies(first, "Quince.")).filter((k) => k.includes("/notes/"))).toEqual([]);
+  expect((await copies(first, rec.id)).some((k) => k.endsWith("|/tree"))).toBe(true); // the list is asked for anew, and that one is kept
   await ana.context.close();
 });
 
@@ -438,15 +439,39 @@ test("an answer from before my save does not take the saved text away again", as
   await ana.context.close();
 });
 
+test("an older answer in another tab, and two saves at once: the newest text is the one kept", async ({ browser }) => {
+  const rec = await api.make("Late/Tabs", "Old.\n"), ana = await person(browser, stack, site, stack.people[0]), other = await ana.context.newPage(); await other.goto(site.origin); await other.waitForTimeout(1000);
+  await other.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id, { fresh: true }), rec.id);
+  const { land, came } = await onTheWay(ana, rec.id);
+  let let1!: () => void; const first = new Promise<void>((r) => { let1 = r; }); let patches = 0;
+  await ana.context.route(`**/api/records/${rec.id}`, async (r) => { if (r.request().method() !== "PATCH") return r.fallback(); if (++patches === 2) { const answer = await r.fetch(); await first; await sleep(700); return r.fulfill({ response: answer }); } const answer = await r.fetch(); await r.fulfill({ response: answer }); let1(); });
+  type Writes = { prismClient: { updateNote(id: string, p: object): Promise<unknown> } };
+  await other.evaluate(async (id) => { const c = (window as never as Writes).prismClient; const field = c.updateNote(id, { metadata: { bed: "long" } }); await new Promise((r) => setTimeout(r, 30)); await Promise.all([field, c.updateNote(id, { metadata: { bed: "short" } })]); }, rec.id);
+  expect((await copies(other, "short")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
+  land(); await came; await sleep(2500);
+  expect((await copies(other, "short")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
+  await ana.context.close();
+});
+
+test("a page that is gone when a file is put on it is not kept", async ({ browser }) => {
+  const rec = await api.make("Late/File", "Hazel.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, "Hazel.");
+  await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: {} }));
+  await ana.page.evaluate((id) => (window as never as { prismClient: { uploadAttachment(id: string, f: File): Promise<unknown> } }).prismClient.uploadAttachment(id, new File(["x"], "x.txt", { type: "text/plain" })).catch(() => undefined), rec.id);
+  expect(await copies(ana.page, rec.id)).toEqual([]);
+  await ana.context.close();
+});
+
 test("a file that stops halfway ends with an error after a minute, and does not load for ever", async ({ browser }) => {
-  const ana = await person(browser, stack, site, stack.people[0]);
+  const rec = await api.make("Half/Picture", "Half:\n\n![half](/api/storage/2026-01-01/half.png)\n"), ana = await person(browser, stack, site, stack.people[0]);
   let begun = false; const half = createServer((_, s) => { s.writeHead(200, { "content-type": "image/png", "access-control-allow-origin": "*" }); s.write("half"); begun = true; });
   await new Promise<void>((r) => half.listen(0, "127.0.0.1", r));
-  await ana.context.clock.install(); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
-  await ana.context.route("**/api/storage/half.png", (r) => r.continue({ url: `http://127.0.0.1:${(half.address() as AddressInfo).port}/` }));
-  let ended = ""; void ana.page.evaluate(() => (window as never as { prismAsk(p: string): Promise<Response> }).prismAsk("/storage/half.png").then((r) => r.blob()).then(() => "whole", () => "error")).then((r) => { ended = r; });
-  await until("begun", () => begun); await sleep(500); await ana.page.clock.fastForward(61_000);
-  await until("it ended", () => ended === "error", 5_000);
+  await ana.context.addInitScript(() => { const whole = Response.prototype.arrayBuffer; Object.assign(window, { files: [] }); Response.prototype.arrayBuffer = function () { const p = whole.call(this); p.then(() => (window as never as { files: string[] }).files.push("whole"), () => (window as never as { files: string[] }).files.push("error")); return p; }; });
+  await ana.context.route("**/vault/garden/api/storage/**", (r) => r.continue({ url: `http://127.0.0.1:${(half.address() as AddressInfo).port}/` }));
+  await ana.context.clock.install(); await ana.reopen(rec.id);
+  await until("begun", () => begun); await sleep(500); const files = () => ana.page.evaluate(() => (window as never as { files: string[] }).files);
+  expect(await files()).toEqual([]); await ana.page.clock.fastForward(61_000);
+  await until("it ended", async () => (await files())[0] === "error", 5_000);
   half.closeAllConnections(); half.close(); await ana.context.close();
 });
 

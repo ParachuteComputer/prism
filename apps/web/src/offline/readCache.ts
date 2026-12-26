@@ -105,7 +105,7 @@ interface BodyRow {
 }
 
 // ── one generation ──
-/** Names nothing and nobody, so it stays when everything else is cleared. */
+/** A count that names nothing and nobody. Not in LOCAL_PREFIXES: it must outlive a clear, or other tabs would not see that there was one. */
 const GENERATION_KEY = "prism:cache-generation";
 let clears = 0; // this tab's own count: it stands where localStorage does not work
 function generation(): string {
@@ -118,19 +118,21 @@ function newGeneration(): boolean {
   // The random end: two tabs that clear at the same moment make two generations, not one.
   try { localStorage.setItem(GENERATION_KEY, `${(parseInt(localStorage.getItem(GENERATION_KEY) ?? "", 10) || 0) + 1}.${Math.random().toString(36).slice(2, 10)}`); return true; } catch { return false; /* full, or private mode */ }
 }
-/** Notes the server refused, and notes this tab wrote, each with its place in one count. */
-let events = 0;
-const refusedAt = new Map<string, number>(), writtenAt = new Map<string, number>();
+/** Notes the server refused, each with its place in one count. */
+let refusals = 0;
+const refusedAt = new Map<string, number>();
 const noteKey = (scope: string, id: string) => `${scope}|/notes/${encodeURIComponent(id)}`;
 /** Where the cache stood when a request began. */
-export interface CacheMark { generation: string; events: number }
-export const cacheMark = (): CacheMark => ({ generation: generation(), events });
+export interface CacheMark { generation: string; refusals: number; at: number }
+export const cacheMark = (): CacheMark => ({ generation: generation(), refusals, at: Date.now() });
+/** Reads a body's revision: given one, an answer older than what was stored since it was asked for is not written over it, whichever tab stored that. */
+export type RevisionOf = (body: string) => string;
 /** Was this note refused after the mark? Then an answer asked for before must not name it. */
-export const refusedSince = (scope: string, id: string, mark: CacheMark): boolean => (refusedAt.get(noteKey(scope, id)) ?? 0) > mark.events;
-/** What of an answer may still be kept: nothing after a clear, a refusal or a newer write; a tree without the notes refused meanwhile. */
+export const refusedSince = (scope: string, id: string, mark: CacheMark): boolean => (refusedAt.get(noteKey(scope, id)) ?? 0) > mark.refusals;
+/** What of an answer may still be kept: nothing after a clear or its refusal; a tree without the notes refused meanwhile. */
 function allowed(key: string, body: string, mark: CacheMark): string | null {
-  if (mark.generation !== generation() || Math.max(refusedAt.get(key) ?? 0, writtenAt.get(key) ?? 0) > mark.events) return null;
-  if (mark.events === events || !refusedAt.size || !isTreeKey(key)) return body;
+  if (mark.generation !== generation() || (refusedAt.get(key) ?? 0) > mark.refusals) return null;
+  if (mark.refusals === refusals || !isTreeKey(key)) return body;
   const scope = key.slice(0, key.indexOf("|")), rows = JSON.parse(body) as { id: string }[], left = rows.filter((r) => !refusedSince(scope, r.id, mark));
   return left.length === rows.length ? body : JSON.stringify(left);
 }
@@ -210,15 +212,17 @@ function result<T>(r: IDBRequest<T>): Promise<T> {
 // used to do that in the same tick as the response. Now the write waits for idle time, and a later
 // response for the same key replaces a write that has not run yet (a burst of refetches of one list
 // = one write). `cacheGet` answers from a waiting write, so nothing is ever missing.
-const waiting = new Map<string, { body: string; contentType: string; stored: number; mark: CacheMark }>();
+const waiting = new Map<string, { body: string; contentType: string; stored: number; mark: CacheMark; revision?: RevisionOf }>();
 let putScheduled = false;
 const idle = (fn: () => void) => {
   const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
   if (ric) ric(fn, { timeout: 2_000 });
   else setTimeout(fn, 50);
 };
-function schedulePut(key: string, body: string, contentType: string, mark: CacheMark): void {
-  waiting.set(key, { body, contentType, stored: Date.now(), mark });
+function schedulePut(key: string, body: string, contentType: string, mark: CacheMark, revision?: RevisionOf): void {
+  const before = waiting.get(key);
+  if (revision && before && before.stored > mark.at && revision(before.body) > revision(body)) return;
+  waiting.set(key, { body, contentType, stored: Date.now(), mark, revision });
   if (putScheduled) return;
   putScheduled = true;
   idle(() => void drainPuts());
@@ -230,7 +234,7 @@ async function drainPuts(): Promise<void> {
   if (next.done) return;
   const [key, w] = next.value;
   waiting.delete(key);
-  await cachePut(key, w.body, w.contentType, w.mark);
+  await cachePut(key, w.body, w.contentType, w.mark, w.revision);
   if (waiting.size && !putScheduled) {
     putScheduled = true;
     idle(() => void drainPuts());
@@ -241,7 +245,7 @@ export async function flushPendingCacheWrites(): Promise<void> {
   while (waiting.size) {
     const [key, w] = waiting.entries().next().value!;
     waiting.delete(key);
-    await cachePut(key, w.body, w.contentType, w.mark);
+    await cachePut(key, w.body, w.contentType, w.mark, w.revision);
   }
 }
 
@@ -268,7 +272,7 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
   }
 }
 
-export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark()): Promise<void> {
+export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf): Promise<void> {
   if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return;
   try {
     return await withDb(async (db) => {
@@ -282,6 +286,10 @@ export async function cachePut(key: string, body: string, contentType: string, m
         // Hashed only when it CAN be the same body: same length as the one stored (and that one has a print).
         const now = allowed(key, body, mark);
         if (now === null) return;
+        if (revision && idx && (idx.stored ?? idx.at) > mark.at) {
+          const row = await result<BodyRow | undefined>(t0.objectStore("bodies").get(key));
+          if (row && revision(row.body) > revision(body)) return;
+        }
         if (now === body && idx?.print && idx.size === body.length) {
           cacheStats.compared++;
           if (idx.print === fingerprint(body) && (await result<number>(t0.objectStore("bodies").count(key))) === 1) {
@@ -308,14 +316,6 @@ export async function cachePut(key: string, body: string, contentType: string, m
   }
 }
 
-/** What this device just wrote to the server: an answer asked for before it is older, and no longer replaces it. */
-export async function cacheWritten(key: string, body: string, contentType: string, mark: CacheMark): Promise<void> {
-  if (allowed(key, body, mark) === null) return;
-  writtenAt.set(key, ++events);
-  waiting.delete(key);
-  await cachePut(key, body, contentType);
-}
-
 export async function cacheDelete(key: string): Promise<void> {
   waiting.delete(key); // a waiting write must never put back what is being removed
   try {
@@ -336,7 +336,7 @@ export async function cacheDelete(key: string): Promise<void> {
  */
 export async function forgetCachedNote(scope: string, id: string): Promise<void> {
   const note = noteKey(scope, id), tree = `${scope}|/tree`;
-  refusedAt.set(note, ++events);
+  refusedAt.set(note, ++refusals);
   waiting.delete(note);
   try {
     return await withDb(async (db) => {
@@ -474,7 +474,7 @@ export async function clearLegacyApiCache(): Promise<void> {
 /** Drop everything (sign-out, 401, account switch). */
 export async function clearReadCache(): Promise<void> {
   const noted = newGeneration(); // first, and at once: whatever is on its way belongs to the one before
-  refusedAt.clear(); writtenAt.clear();
+  refusedAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
   protectedKeys = new Set();
   try {
@@ -522,7 +522,7 @@ export function isNetworkError(e: unknown): boolean {
  * is gone or no longer visible); any other HTTP status is returned as-is.
  * Offline or TypeError → the cached response, else the original failure.
  */
-export async function readThrough(key: string, doFetch: () => Promise<Response>): Promise<Response> {
+export async function readThrough(key: string, doFetch: () => Promise<Response>, revision?: RevisionOf): Promise<Response> {
   const offline = typeof navigator !== "undefined" && !navigator.onLine;
   const mark = cacheMark();
   if (!offline) {
@@ -531,7 +531,7 @@ export async function readThrough(key: string, doFetch: () => Promise<Response>)
       if (resp.ok) {
         const body = await resp.text();
         const contentType = resp.headers.get("content-type") ?? "application/json";
-        schedulePut(key, body, contentType, mark);
+        schedulePut(key, body, contentType, mark, revision);
         return new Response(body, { status: resp.status, statusText: resp.statusText, headers: { "content-type": contentType } });
       }
       if (resp.status === 403 || resp.status === 404 || resp.status === 410) void cacheDelete(key);

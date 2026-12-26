@@ -5,11 +5,12 @@
  * edits still name the revision they were typed on, and the vault judges them.
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
-import { cacheDelete, cacheDeleteScope, cacheMark, cacheWritten, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
+import { cacheDelete, cacheDeleteScope, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
 import { LATE, scope, session, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
 const JSON_TYPE = "application/json", GONE = [403, 404, 410];
+const changedAt = (body: string) => (JSON.parse(body) as Note).updatedAt ?? "";
 export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
@@ -26,7 +27,7 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
       }
       if (scope() !== at) throw new VaultRequestError(401, "Signed out."); // while the answer was on its way
       return Response.json(live.value);
-    });
+    }, path.startsWith("/notes/") ? changedAt : undefined);
     if (refused) throw refused;
     return live ?? { value: (await r.json()) as T, kept: new Date(Number(r.headers.get("x-prism-cache-stored"))).toISOString() };
   } catch (e) {
@@ -55,8 +56,7 @@ export type Hold = ReturnType<typeof hold>;
 /** The page as the vault has it now, because this device just wrote it. */
 export async function keepPage({ at, mark }: Hold, note: Note): Promise<void> {
   const key = `${at}|${pageKey(note.id)}`, plain = Object.fromEntries(Object.entries(note).filter(([k]) => !k.startsWith("_")));
-  await cacheDelete(key);
-  if (at && scope() === at && !session()?.ended) await cacheWritten(key, JSON.stringify(plain), JSON_TYPE, mark);
+  if (at && scope() === at && !session()?.ended) await cachePut(key, JSON.stringify(plain), JSON_TYPE, mark, changedAt);
   if (scope() !== at) await cacheDelete(key);
 }
 const others = new BroadcastChannel("prism-direct:refused"); // a tab may have asked for the page before this one was refused it
@@ -68,11 +68,15 @@ function forgetHere(at: string, id: string): Promise<void> {
   return forgetCachedNote(at, id);
 }
 export const forgetPage = (at: string, id: string): Promise<void> => { others.postMessage({ at, id }); return forgetHere(at, id); };
-/** A list as it stands when it lands, wherever it is kept then: without a page refused meanwhile, and asked for anew if the cache was cleared. */
-export async function standing<T extends { id: string }>(ask: () => Promise<T[]>, again = true): Promise<T[]> {
-  const at = scope(), mark = cacheMark(), rows = await ask();
-  if (again && mark.generation !== cacheMark().generation) return standing(ask, false);
-  return rows.filter((r) => !refusedSince(at, r.id, mark));
+/** A list as it stands when it lands, wherever it is kept then: without a page refused meanwhile, … */
+export async function standing<T extends { id: string }>(ask: () => Promise<T[]>): Promise<T[]> {
+  const at = scope(), mark = cacheMark();
+  return (await ask()).filter((r) => !refusedSince(at, r.id, mark));
+}
+/** … and asked for once more if the cache was cleared while it was on its way. */
+export async function current<T>(ask: () => Promise<T>): Promise<T> {
+  const { generation } = cacheMark(), answer = await ask();
+  return generation === cacheMark().generation ? answer : ask();
 }
 /** The vault's list is what this person may see now: a page it no longer names is not kept. */
 export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));

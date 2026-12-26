@@ -1,7 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { scope, vault } from "./hub";
-import { about, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
+import { about, current, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
 import { kept, park, save, unsent } from "./saves";
@@ -59,9 +59,9 @@ const records: VaultClient = {
   scope,
   pageFormat: "markdown",
 
-  listNotes: async (f) => (await standing(() => byTag(f?.tag, { path_prefix: f?.path, include_body: !f?.lean }, f?.limit ?? LIST_DEFAULT_LIMIT, f?.offset))).map(toNote),
+  listNotes: async (f) => (await current(() => standing(() => byTag(f?.tag, { path_prefix: f?.path, include_body: !f?.lean }, f?.limit ?? LIST_DEFAULT_LIMIT, f?.offset)))).map(toNote),
   listTree: async () => {
-    const { value, kept } = await readOr("/tree", () => standing(tree));
+    const { value, kept } = await current(() => readOr("/tree", () => standing(tree)));
     if (!kept) void onlyThese(value.map((r) => r.id));
     return value;
   },
@@ -76,10 +76,11 @@ const records: VaultClient = {
   createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
     if (options?.expectedScope !== undefined && options.expectedScope !== scope()) throw new VaultRequestError(403, "You are signed in as somebody else now.");
-    const { content, path, metadata } = p, held = hold();
-    let note: Note | undefined;
+    const { content, path, metadata } = p;
+    let held = hold(), note: Note | undefined;
     if (path !== undefined || metadata !== undefined) note = remember(held, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
     if (content !== undefined) {
+      held = hold();
       const last = seen.get(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
       const rev = p.ifUpdatedAt ?? last.updatedAt!;
       // No text to compare with means "both sides changed everything": it asks, it never overwrites.

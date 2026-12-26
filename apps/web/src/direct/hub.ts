@@ -151,11 +151,10 @@ async function inTime<T>(work: (signal: AbortSignal) => Promise<T>, body?: BodyI
   const silence = new Promise<never>((_, no) => { timer = setTimeout(() => { no(new VaultRequestError(LATE, "The vault did not answer.")); over.abort(); }, 60_000 + size / 10); });
   try { return await Promise.race([work(over.signal), silence]); } finally { clearTimeout(timer); }
 }
-/** The parts of an answer, each in time. */
-async function* parts(r: Response): AsyncGenerator<Uint8Array<ArrayBuffer>> {
-  const from = r.body?.getReader();
-  if (!from) return;
-  try { for (;;) { const { done, value } = await inTime(() => from.read()); if (done) return; yield value; } } finally { void from.cancel().catch(() => undefined); }
+/** An answer's parts, each in time. */
+function partsOf(r: Response) {
+  const from = r.body!.getReader(), stop = () => void from.cancel().catch(() => undefined);
+  return { stop, next: () => inTime(() => from.read()).catch((e) => { stop(); throw e; }) };
 }
 
 interface Init { method?: string; headers?: Record<string, string>; body?: BodyInit }
@@ -170,16 +169,18 @@ const request = (path: string, init: Init): Promise<Response> => inTime(async (s
 }, init.body);
 /** One request whose answer is read elsewhere (a file). */
 export async function ask(path: string, init: Init = {}): Promise<Response> {
-  const r = await request(path, init), from = parts(r);
+  const r = await request(path, init);
   if (!r.body) return r;
-  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull: async (to) => { const { done, value } = await from.next(); if (done) to.close(); else to.enqueue(value); }, cancel: async () => { await from.return(undefined); } });
+  const { next, stop } = partsOf(r);
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({ pull: async (to) => { const { done, value } = await next(); if (done) to.close(); else to.enqueue(value); }, cancel: stop });
   return new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
 }
 /** One call to the vault's record API: JSON in, JSON out, a refusal as an error that carries its status and words. */
 export async function vault<T>(method: string, path: string, json?: unknown): Promise<T> {
   const who = scope(), form = json instanceof FormData, body = json === undefined || form ? json : JSON.stringify(json);
   const r = await request(path, { method, body, headers: form || body === undefined ? {} : { "content-type": "application/json" } }), words = new TextDecoder();
-  let text = ""; for await (const part of parts(r)) text += words.decode(part, { stream: true });
+  let text = "";
+  if (r.body) { const { next } = partsOf(r); for (let part = await next(); !part.done; part = await next()) text += words.decode(part.value, { stream: true }); }
   text += words.decode();
   // Read for somebody who is gone, or with access that ended meanwhile: nobody's any more, on screen or on the device.
   if (method === "GET" && (scope() !== who || session()?.ended)) throw new VaultRequestError(401, "Your access ended.");

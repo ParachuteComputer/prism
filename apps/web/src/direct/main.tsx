@@ -19,7 +19,7 @@ runWithoutPrismServer();
 /** AGPL §13: where the people using this copy get its source. Whoever serves a changed copy names their own. */
 const SOURCE: string = import.meta.env.VITE_PRISM_SOURCE_URL || "https://github.com/ParachuteComputer/prism";
 const asked: string[] = [];
-Object.assign(window, { prismServerAsked: asked, prismClient: directVaultClient, prismAsk: ask });
+Object.assign(window, { prismServerAsked: asked, prismClient: directVaultClient });
 const answer = async (input: string, init?: RequestInit): Promise<Response> => {
   if (input.startsWith("/api/storage/") && (init?.method ?? "GET") === "GET") return ask(input.slice(4));
   if (input === "/api/version") return Response.json({ license: "AGPL-3.0-only", source: SOURCE }); // Settings → Advanced → About
