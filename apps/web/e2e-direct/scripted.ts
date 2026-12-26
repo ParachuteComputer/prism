@@ -4,7 +4,7 @@ import type { Site } from "./site";
 
 const HUB = "https://hub.example", KEY = "prism-direct:session";
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-export const jwt = (sub: string) => `x.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.x`;
+export const jwt = (sub: string, more: object = {}) => `x.${Buffer.from(JSON.stringify({ sub, ...more })).toString("base64url")}.x`;
 export const held = (more: object = {}) => ({ hub: HUB, vault: "garden", clientId: "c1", access: jwt("ana"), refresh: "r1", expires: 0, user: "ana", ...more });
 type Kept = ReturnType<typeof held> & { ended?: boolean };
 export const stored = (page: Page) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? "null") as Kept | null, KEY);

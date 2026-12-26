@@ -1,0 +1,78 @@
+/** The app's own files on the device: a new version never interrupts, a broken one is never taken, and it can be put on a home screen. */
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { controlled, person, until } from "./people";
+import { BUILT, serveSite } from "./site";
+import { recordsApi, sleep, startParachute, type Api, type Stack } from "./stack";
+
+let stack: Stack, api: Api;
+test.beforeAll(async () => { stack = await startParachute(); api = recordsApi(stack); });
+test.afterAll(async () => { await stack?.stop(); });
+
+/** The same build under another version: another page, another worker. */
+function newVersion(dir: string, name: string): void {
+  const html = readFileSync(join(BUILT, "direct.html"), "utf8"), worker = readFileSync(join(BUILT, "direct-sw.js"), "utf8");
+  writeFileSync(join(dir, "direct.html"), html.replace("<head>", `<head><meta name="version" content="${name}">`));
+  writeFileSync(join(dir, "direct-sw.js"), worker.replace(/"version":"[0-9a-f]+"/, `"version":"${createHash("sha256").update(name).digest("hex").slice(0, 16)}"`));
+}
+const version = (page: Page) => page.evaluate(() => document.querySelector("meta[name=version]")?.getAttribute("content") ?? "first");
+
+test("a new version while somebody types: nothing is interrupted or lost, it says so, and the next start is the new one", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), rec = await api.make("Update/Typing", "Start.\n"), ana = await person(browser, stack, moving, stack.people[0]);
+  try {
+    await ana.open(rec.id); await controlled(ana.page);
+    await ana.page.evaluate(() => { (window as never as { same: boolean }).same = true; });
+    newVersion(dir, "second");
+    await ana.type("Start.", " One");
+    await ana.page.evaluate(() => { void navigator.serviceWorker.getRegistration().then((r) => r!.update()); });
+    await ana.page.keyboard.type(" two three four five six seven eight nine ten", { delay: 60 });
+    await expect(ana.page.getByTestId("new-version")).toContainText("A new version is ready.");
+    await ana.page.keyboard.type(" eleven", { delay: 60 });
+    expect(await ana.page.evaluate(() => (window as never as { same?: boolean }).same)).toBe(true);
+    await expect(ana.editor).toContainText("Start. One two three four five six seven eight nine ten eleven");
+    // A second tab is open: starting anew there must not take the files away from the one being typed in.
+    const second = await ana.context.newPage(); await second.goto(moving.origin); await second.getByTestId("new-version").waitFor();
+    await expect(second.getByTestId("new-version")).toContainText("when Prism’s other tabs are closed"); expect(await version(second)).toBe("first"); await second.close();
+    await ana.page.getByTestId("new-version").getByRole("button", { name: "Update" }).click(); // words not saved yet go first
+    await until("the new version", async () => (await version(ana.page).catch(() => "")) === "second");
+    await expect(ana.editor).toContainText("nine ten eleven"); await expect(ana.page.getByTestId("new-version")).toHaveCount(0);
+    await until("saved", async () => (await api.stored(rec.id)).body === "Start. One two three four five six seven eight nine ten eleven\n");
+    expect(await ana.page.evaluate(() => caches.keys())).toHaveLength(1);
+    // And without pressing anything: close, open.
+    newVersion(dir, "third"); await ana.page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
+    await expect(ana.page.getByTestId("new-version")).toBeVisible();
+    const next = await ana.context.newPage(); await ana.page.close(); await sleep(500); await next.goto(moving.origin);
+    await until("the third", async () => (await version(next).catch(() => "")) === "third");
+    expect(ana.errors).toEqual([]);
+  } finally { await ana.context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a broken deploy is not installed: a missing file answered with the start page leaves the version that works", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(moving.origin); await controlled(page);
+    newVersion(dir, "broken"); rmSync(join(dir, "theme-boot.js"));
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined, () => undefined));
+    await sleep(2000);
+    expect(await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting))).toBe(false);
+    await context.setOffline(true); await page.reload(); await expect(page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
+    expect(await version(page)).toBe("first");
+  } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a host that sends /direct.html on to /direct: installable, and it opens with no network at any of its addresses", async ({ browser }) => {
+  const pretty = await serveSite(BUILT, true), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(pretty.origin);
+    const manifest = await page.evaluate(async () => (await (await fetch(document.querySelector<HTMLLinkElement>("link[rel=manifest]")!.href)).json()) as { start_url: string; display: string; icons: Array<{ src: string }> });
+    expect(manifest).toMatchObject({ start_url: "/direct.html", display: "standalone" });
+    for (const i of manifest.icons) expect((await page.request.get(pretty.origin + i.src)).headers()["content-type"]).toBe("image/png");
+    await controlled(page); await context.setOffline(true);
+    for (const at of ["/", "/direct", manifest.start_url]) { await page.goto(pretty.origin + at); await expect(page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); }
+  } finally { await context.close(); await pretty.stop(); }
+});

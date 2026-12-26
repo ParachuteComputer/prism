@@ -4,7 +4,7 @@
  * is renewed; the hub can end it. There is no Prism Server and no shared key.
  */
 import { VaultRequestError } from "@prism/core/shell";
-import { clearReadCache } from "../offline/readCache";
+import { cacheDeleteScope, clearReadCache } from "../offline/readCache";
 
 interface Session { hub: string; vault: string; clientId: string; access: string; refresh: string; expires: number; user: string; ended?: boolean }
 interface Attempt { hub: string; vault: string; clientId: string; verifier: string; state: string; hash: string }
@@ -16,8 +16,31 @@ export const session = () => get<Session>(localStorage, SESSION);
 export const lastPlace = () => get<{ hub: string; vault: string }>(localStorage, LAST);
 /** The hub as a person reads it: its name, without the scheme. */
 export const hubName = (hub: string) => { try { return new URL(hub).host; } catch { return hub; } };
-/** Who and where, as one string: drafts and caches of two people never mix. */
-export const scope = () => { const s = session(); return s ? `direct:${s.hub}:${s.vault}:${s.user}` : ""; };
+
+interface Claims { sub: string; scope?: string; permissions?: Record<string, unknown> }
+const claimsOf = (access: string) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(access.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))) as Claims;
+/** What marks a scope as held to less than the whole vault: `~["read"]`, encoded. */
+export const NARROWER = "~%5B";
+let known = { of: "", grant: "" };
+/** What this key opens, when that is less than reading and writing the whole vault: only some types, or no writing. */
+function grantOf(s: Session): string {
+  const of = `${s.vault} ${s.access}`;
+  if (known.of === of) return known.grant;
+  let less: unknown[] = ["?"]; // a key that can't be read is never taken for a whole one
+  try {
+    const { scope: may = "", permissions } = claimsOf(s.access), verbs = may.split(" ").filter((v) => v.startsWith(`vault:${s.vault}:`)).map((v) => v.slice(v.lastIndexOf(":") + 1)).sort();
+    const held = permissions && Object.keys(permissions).length ? [permissions] : [];
+    less = held.length || !verbs.some((v) => v === "write" || v === "admin") ? [...verbs, ...held] : [];
+    if (!verbs.length) less = ["?", ...held];
+  } catch { /* stays "?" */ }
+  known = { of, grant: less.length ? `~${encodeURIComponent(JSON.stringify(less))}` : "" };
+  return known.grant;
+}
+/** Who, where and with what access, as one string: drafts and caches of two people never mix, and what was
+ *  read with wider access is not there for the same person with less. */
+export const scope = () => { const s = session(); return s ? `direct:${s.hub}:${s.vault}:${s.user}${grantOf(s)}` : ""; };
+/** The person at a vault, whatever their access. */
+export const personOf = (of: string) => { const i = of.lastIndexOf(NARROWER); return i < 0 ? of : of.slice(0, i); };
 /** A scope as a person reads it: "garden at hub.example". The vault's name stands in it as written. */
 export const placeOf = (of: string) => { const m = /^direct:(https?:\/\/(?:\[[^\]]+\]|[^/:]+)(?::\d+)?):(.+):[^:]*$/.exec(of); return m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault"; };
 export const vaultUrl = () => { const s = session(); if (!s) throw new VaultRequestError(401, "Signed out."); return `${s.hub}/vault/${encodeURIComponent(s.vault)}`; };
@@ -69,12 +92,15 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   }
   if (!r.ok || !said?.access_token) {
     const over = !r.ok && OVER.includes(said?.error ?? "");
-    if (over && renewing) { localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
+    if (over && renewing) { void cacheDeleteScope(scope()); localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
     throw new VaultRequestError(over ? 401 : 503, `The hub did not give a key (${said?.error ?? r.status}).`);
   }
-  const claims = JSON.parse(atob(said.access_token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { sub: string };
+  const claims = claimsOf(said.access_token);
   const next: Session = { hub: who.hub, vault: who.vault, clientId: who.clientId, access: said.access_token, refresh: said.refresh_token ?? grant.refresh_token!, expires: Date.now() + said.expires_in * 1000, user: claims.sub };
+  const before = scope();
+  if (!renewing) await clearReadCache(); // access given anew: nothing kept under what was given before is shown again
   localStorage.setItem(SESSION, JSON.stringify(next));
+  if (renewing && scope() !== before) window.dispatchEvent(new Event("storage")); // renewed with other access than this page was read with: say so
   localStorage.setItem(LAST, JSON.stringify({ hub: next.hub, vault: next.vault }));
   return next;
 }
@@ -93,8 +119,8 @@ export async function key(refused?: string): Promise<string> {
 export async function signOut(): Promise<void> {
   // Under the renewal lock: a key being renewed right now must not put the session back.
   const s = await navigator.locks.request("prism-direct:key", async () => { const was = session(); localStorage.removeItem(SESSION); return was; });
-  if (s) await fetch(`${s.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: s.clientId, token: s.refresh }) }).catch(() => undefined);
-  await clearReadCache(); // what the app remembers of this vault here: searches, open folders, the calendar
+  await clearReadCache(); // what the app remembers of this vault here: pages, searches, open folders, the calendar. Before the hub, which may not answer
+  if (s) await fetch(`${s.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: s.clientId, token: s.refresh }), signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
   location.assign(location.pathname);
 }
 

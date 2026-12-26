@@ -6,7 +6,8 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { scope, vault } from "./hub";
+import { NARROWER, personOf, scope, vault } from "./hub";
+import { keepPage } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -17,7 +18,8 @@ interface Kept { waiting: Waiting[]; reviews: Review[] }
 
 const tab = crypto.randomUUID();
 const EMPTY: Kept = { waiting: [], reviews: [] };
-const place = () => `prism-direct:saves:${scope()}`;
+const SAVES = "prism-direct:saves:";
+const place = () => SAVES + scope();
 let shown: { at: string; raw: string | null; kept: Kept } = { at: "", raw: null, kept: EMPTY };
 /** Always from disk: another tab may have written. The same object while nothing changed. */
 export function kept(at = place()): Kept {
@@ -97,11 +99,23 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
 export function park(audience: string, note: Note | undefined, id: string, mine: string): void {
   // One per tab: another tab's words for the same page are other words.
   const entry: Waiting = { key: `${id}|parked|${tab}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
-  keep(`prism-direct:saves:${audience}`, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
+  keep(SAVES + audience, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
 export function parkedHere(): Array<{ scope: string; count: number }> {
-  return Object.keys(localStorage).filter((k) => k.startsWith("prism-direct:saves:")).flatMap((k) => { const { waiting, reviews } = kept(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice("prism-direct:saves:".length), count }] : []; });
+  return Object.keys(localStorage).filter((k) => k.startsWith(SAVES)).flatMap((k) => { const { waiting, reviews } = kept(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice(SAVES.length), count }] : []; });
+}
+/** My own unsent words from when I had other access here. They hold page text, so with less access they are counted, not shown. */
+export const fromOtherAccess = () => { const me = scope(); return me ? parkedHere().filter((p) => p.scope !== me && personOf(p.scope) === personOf(me)).reduce((n, p) => n + p.count, 0) : 0; };
+/** Access to the whole vault again covers whatever was typed with less: those words join mine, and are judged like any others. */
+export function gather(): void {
+  const mine = place();
+  if (!scope() || mine.includes(NARROWER)) return;
+  for (const from of Object.keys(localStorage).filter((k) => k.startsWith(mine + NARROWER))) {
+    const more = kept(from), fresh = <T extends { key: string }>(all: T[], next: T[]) => [...all, ...next.filter((n) => !all.some((a) => a.key === n.key))];
+    keep(mine, (k) => ({ waiting: fresh(k.waiting, more.waiting), reviews: fresh(k.reviews, more.reviews) }));
+    localStorage.removeItem(from);
+  }
 }
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
@@ -135,6 +149,7 @@ export function flush(): Promise<void> {
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
+      if (done) await keepPage(at.slice(SAVES.length), done);
       noteChanged(next.note.id);
     }
   });

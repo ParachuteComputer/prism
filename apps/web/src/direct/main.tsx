@@ -6,8 +6,10 @@ import { directVaultClient } from "./DirectVaultClient";
 import { installExternalImageProxy } from "../native/externalImages";
 import { ask, finishSignIn, hubName, lastPlace, placeOf, scope, session, signIn } from "./hub";
 import { liveSource } from "./live";
-import { flush, parkedHere } from "./saves";
+import { startOffline } from "./offline";
+import { flush, gather, parkedHere } from "./saves";
 import { SavesPanel, connection } from "./SavesPanel";
+import { keepApp, startNewest } from "./update";
 import "./direct.css";
 
 // A file in a page is the vault's own (`/api/storage/…`): fetched with the person's key, never by address alone.
@@ -37,7 +39,7 @@ function SignIn({ problem }: { problem?: string }) {
       e.preventDefault();
       const f = new FormData(e.currentTarget);
       setBusy(true); setSaid(undefined);
-      signIn(String(f.get("hub")), String(f.get("vault")).trim()).catch((x: Error) => { setSaid(x instanceof TypeError ? "No Parachute hub answered at that address." : x.message); setBusy(false); });
+      signIn(String(f.get("hub")), String(f.get("vault")).trim()).catch((x: Error) => { setSaid(!navigator.onLine ? "You are offline. Connecting needs a network." : x instanceof TypeError ? "No Parachute hub answered at that address." : x.message); setBusy(false); });
     }}>
       <h1>Connect to Parachute</h1>
       <p>Prism opens the pages in your own Parachute vault. You sign in at your hub, and this device talks to the vault directly.</p>
@@ -52,11 +54,15 @@ function SignIn({ problem }: { problem?: string }) {
 }
 
 async function start() {
+  if (await startNewest()) return; // the page loads again, as the newer version
+  keepApp();
   const root = ReactDOM.createRoot(document.getElementById("root")!);
   let problem: string | undefined;
   await finishSignIn().catch((e: Error) => { problem = e.message; });
   const me = session();
+  startOffline();
   if (!me) { root.render(<SignIn problem={problem} />); return; }
+  gather();
   initializeSettings();
   useAgentChatStore.getState().bindScope(scope());
   installExternalImageProxy({ fetch: answer, apiOrigin: () => "", attachmentsOnly: true });

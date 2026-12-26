@@ -1,0 +1,60 @@
+/**
+ * The direct client's service worker: it keeps this build's own files, so the app opens with no network,
+ * and nothing else. A file is asked for and stored by its bare path from the list the build wrote
+ * (vite.direct.config.ts). A hub, a vault, any other origin and any other path go to the network
+ * untouched, so no answer, key or address with a sign-in code can end up here. What was read of a
+ * vault is kept by the read cache (offline.ts), which signing out empties.
+ */
+/* global __BUILD__ */
+const { version, pages, first, later } = __BUILD__;
+const OURS = "prism-direct-", CACHE = OURS + version;
+const files = new Set([...first, ...later]);
+/** The same build output under the same name is the same file: a changed one gets another name. */
+const named = (path) => path.startsWith("/assets/");
+
+/** A file of this build, or an error. A host that answers a missing file with its start page is not serving the file. */
+async function get(path, fresh) {
+  const r = await fetch(path, fresh ? { cache: "no-cache" } : undefined);
+  const html = (r.headers.get("content-type") ?? "").includes("text/html");
+  if (!r.ok || html !== path.endsWith(".html")) throw new Error(`${path}: ${r.status}`);
+  // Built anew: a browser refuses to open a page from an answer that was redirected on its way.
+  return new Response(await r.blob(), { status: 200, headers: r.headers });
+}
+const ours = async () => (await caches.keys()).filter((k) => k.startsWith(OURS));
+
+self.addEventListener("install", (e) => e.waitUntil((async () => {
+  const before = await Promise.all((await ours()).map((k) => caches.open(k)));
+  const kept = async (path) => { for (const c of before) { const hit = await c.match(path); if (hit) return hit; } return undefined; };
+  const cache = await caches.open(CACHE);
+  // All of them or none: a build with a file missing is not installed, and the one before stays.
+  await Promise.all(first.map(async (path) => cache.put(path, (named(path) && (await kept(path))) || (await get(path, !named(path))))));
+})()));
+
+/** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
+self.addEventListener("activate", (e) => e.waitUntil((async () => {
+  for (const k of await ours()) if (k !== CACHE) await caches.delete(k);
+  await self.clients.claim();
+})()));
+self.addEventListener("message", (e) => {
+  if (e.data === "claim") e.waitUntil(self.clients.claim());
+  if (e.data !== "start-now") return;
+  e.waitUntil((async () => {
+    const open = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => pages.includes(new URL(c.url).pathname));
+    const alone = open.length < 2;
+    e.ports[0]?.postMessage(alone);
+    if (alone) await self.skipWaiting();
+  })());
+});
+
+self.addEventListener("fetch", (e) => {
+  const { method, mode, url } = e.request, { origin, pathname } = new URL(url);
+  if (method !== "GET" || origin !== self.location.origin) return;
+  if (mode === "navigate" ? pages.includes(pathname) : files.has(pathname)) e.respondWith(serve(mode === "navigate" ? "/direct.html" : pathname));
+});
+async function serve(path) {
+  const cache = await caches.open(CACHE), hit = await cache.match(path);
+  if (hit) return hit;
+  const r = await get(path);
+  await cache.put(path, r.clone()).catch(() => undefined); // a full device still shows the file
+  return r;
+}

@@ -1,6 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { scope, vault } from "./hub";
+import { forgetPage, keepPage, onlyThese, pageKey, readOr } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
 import { kept, park, save, unsent } from "./saves";
@@ -10,7 +11,8 @@ const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
 const seen = new Map<string, Note>();
-const remember = (note: Note) => { seen.set(note.id, note); return note; };
+/** This device just wrote it. */
+const remember = (note: Note) => { seen.set(note.id, note); void keepPage(scope(), note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -43,6 +45,16 @@ async function graph(): Promise<VaultGraph> {
   const g = await vault<VaultGraph>("GET", `/records${query({ format: "graph", include_links: true, limit: PAGE })}`);
   return { nodes: g.nodes, edges: g.edges };
 }
+async function tree(): Promise<NoteTreeEntry[]> {
+  const rows: NoteTreeEntry[] = [];
+  for (let cursor = ""; ;) {
+    const page = await vault<{ records: Rec[]; next_cursor: string }>("GET", `/records${query({ cursor, limit: PAGE, include_body: false })}`);
+    rows.push(...page.records.map((r) => { const { id, path, tags, metadata, updatedAt } = toNote(r); return { id, path, tags, metadata, updatedAt }; }));
+    if (page.records.length < PAGE) return rows;
+    cursor = page.next_cursor;
+  }
+}
+const read = async (id: string) => toNote(await vault<Rec>("GET", at(id)));
 const patch = (id: string, body: Record<string, unknown>) => vault<Rec>("PATCH", at(id), body);
 
 const records: VaultClient = {
@@ -51,15 +63,18 @@ const records: VaultClient = {
 
   listNotes: async (f) => (await byTag(f?.tag, { path_prefix: f?.path, include_body: !f?.lean }, f?.limit ?? LIST_DEFAULT_LIMIT, f?.offset)).map(toNote),
   listTree: async () => {
-    const rows: NoteTreeEntry[] = [];
-    for (let cursor = ""; ;) {
-      const page = await vault<{ records: Rec[]; next_cursor: string }>("GET", `/records${query({ cursor, limit: PAGE, include_body: false })}`);
-      rows.push(...page.records.map((r) => { const { id, path, tags, metadata, updatedAt } = toNote(r); return { id, path, tags, metadata, updatedAt }; }));
-      if (page.records.length < PAGE) return rows;
-      cursor = page.next_cursor;
-    }
+    const { value, kept } = await readOr("/tree", tree);
+    if (!kept) void onlyThese(value.map((r) => r.id));
+    return value;
   },
-  getNote: async (id, options) => (!options?.fresh && unsent(id)) || remember(toNote(await vault<Rec>("GET", at(id)))),
+  getNote: async (id, options) => {
+    const mine = options?.fresh ? null : unsent(id);
+    if (mine) return mine;
+    if (options?.fresh) { const now = await read(id); seen.set(id, now); return now; }
+    const { value, kept } = await readOr(pageKey(id), () => read(id));
+    seen.set(id, value);
+    return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
+  },
   createNote: async (p) => remember(toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
     if (options?.expectedScope !== undefined && options.expectedScope !== scope()) throw new VaultRequestError(403, "You are signed in as somebody else now.");
@@ -83,7 +98,7 @@ const records: VaultClient = {
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
   hasPendingWritesFor: async (id) => [...kept().waiting, ...kept().reviews].some((w) => w.note.id === id),
-  deleteNote: async (id) => { await vault("DELETE", at(id)); },
+  deleteNote: async (id) => { await vault("DELETE", at(id)); await forgetPage(id); },
   search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
   getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().map((t) => ({ tag: t.name, count: t.count })),
@@ -109,4 +124,5 @@ const records: VaultClient = {
   getVaultInfo: async () => { const { name, description } = await vault<{ name: string; description: string | null }>("GET", "/vault"); return { name, description }; },
   updateVaultDescription: async (description) => { await vault("PATCH", "/vault", { description }); return directVaultClient.getVaultInfo(); },
 };
-export const directVaultClient: VaultClient = { ...records, ...pagesOver(records) };
+/** What moves, copies or trashes a group of pages works from the vault's own list, never from a kept one. */
+export const directVaultClient: VaultClient = { ...records, ...pagesOver({ ...records, listTree: tree }) };

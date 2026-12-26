@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Choice } from "@prism/core/merge3";
 import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, askConfirm, flushAllPendingSaves, reportPendingWrites, showMessage, type AccountClient } from "@prism/core/shell";
-import { scope, session, signIn, signOut } from "./hub";
-import { REFUSED, decide, dismiss, drop, kept, mergeOf, subscribe, type Review } from "./saves";
+import { personOf, scope, session, signIn, signOut } from "./hub";
+import { hideUpdate, onUpdate, update } from "./update";
+import { REFUSED, decide, dismiss, drop, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
 const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
@@ -74,7 +75,15 @@ export function SavesPanel({ me }: { me: Me }) {
   const online = useSyncExternalStore((fn) => { window.addEventListener("online", fn); window.addEventListener("offline", fn); return () => { window.removeEventListener("online", fn); window.removeEventListener("offline", fn); }; }, () => navigator.onLine);
   const ended = useSyncExternalStore(subscribe, () => !!session()?.ended);
   // Another tab signed out, or in as somebody else: this one still shows the first person's pages.
-  const moved = useSyncExternalStore(subscribe, scope) !== me.scope;
+  const now = useSyncExternalStore(subscribe, scope), moved = now !== me.scope;
+  const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), newer = useSyncExternalStore(onUpdate, update);
+  const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button>;
+  const bar = useRef<HTMLDivElement>(null);
+  // On a phone the bar stands over the page's foot: the page then ends that much higher (direct.css).
+  useLayoutEffect(() => {
+    const measure = () => document.documentElement.style.setProperty("--direct-bar", `${bar.current?.offsetHeight ?? 0}px`), seen = new ResizeObserver(measure);
+    measure(); seen.observe(bar.current!); return () => seen.disconnect();
+  }, []);
   const dialog = useRef<HTMLDialogElement>(null);
   const stuck = waiting.filter((w) => w.problem);
   const count = reviews.length + stuck.length;
@@ -83,12 +92,14 @@ export function SavesPanel({ me }: { me: Me }) {
   useEffect(() => { if (!count) dialog.current?.close(); }, [count]);
   return (
     <>
-      <div className="direct-bar" data-testid="direct-bar" hidden={online && !moved && !ended && !waiting.length && !count}>
+      <div ref={bar} className="direct-bar" data-testid="direct-bar" hidden={online && !moved && !ended && !waiting.length && !count && !elsewhere && !newer}>
         {!online && <b>Offline</b>}
-        {moved ? <span role="alert" data-testid="moved"><b>{scope() ? "Another tab connected as somebody else." : "You signed out in another tab."}</b> <button type="button" onClick={() => void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => showMessage("Your last words could not be kept. Copy them first."))}>Reload</button></span>
-          : ended && <span role="alert" data-testid="ended"><b>Your access to {me.vault} ended.</b> New words wait on this device. <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button></span>}
+        {moved ? <span role="alert" data-testid="moved"><b>{!now ? "You signed out in another tab." : personOf(now) === personOf(me.scope) ? `Your access to ${me.vault} changed.` : "Another tab connected as somebody else."}</b> <button type="button" onClick={() => void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => showMessage("Your last words could not be kept. Copy them first."))}>Reload</button></span>
+          : ended && <span role="alert" data-testid="ended"><b>Your access to {me.vault} ended.</b> New words wait on this device. {again}</span>}
+        {elsewhere > 0 && !moved && <span data-testid="other-access">{elsewhere === 1 ? "1 unsent change" : `${elsewhere} unsent changes`} from when you had other access {elsewhere === 1 ? "waits" : "wait"} on this device. {!ended && again}</span>}
         {waiting.length > 0 && <b data-testid="waiting">{waiting.length} waiting to send</b>}
         {count > 0 && <button type="button" data-testid="needs-review" onClick={() => dialog.current?.showModal()}>Needs review ({count})</button>}
+        {newer && <span role="status" data-testid="new-version">{newer === "ready" ? <>A new version is ready. <button type="button" onClick={() => void leave(() => location.reload())}>Update</button></> : "A new version starts when Prism’s other tabs are closed."} <button type="button" onClick={hideUpdate}>Later</button></span>}
       </div>
       <dialog ref={dialog} className="direct-dialog" aria-label="Needs review">
         {reviews.map((r) => <Question key={r.key + r.mine + r.theirs} review={r} done={() => undefined} />)}

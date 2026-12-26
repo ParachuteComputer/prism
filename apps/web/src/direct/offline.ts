@@ -1,0 +1,56 @@
+/**
+ * Reading without a connection: the list of pages and every page read stay on this device, in the app's
+ * one read cache (offline/readCache.ts), under who read them and with what access (`scope()`). The network
+ * always comes first. Signing out, connecting anew or losing access empties it; it is never a second truth:
+ * edits still name the revision they were typed on, and the vault judges them.
+ */
+import { VaultRequestError, type Note } from "@prism/core/shell";
+import { cacheDelete, cacheDeleteScope, cachePut, clearReadCache, flushPendingCacheWrites, readThrough, reconcileCachedNotes, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
+import { scope } from "./hub";
+
+const JSON_TYPE = "application/json";
+export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
+
+/** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
+export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ value: T; kept?: string }> {
+  const at = scope();
+  let live: { value: T } | undefined, refused: unknown;
+  try {
+    const r = await readThrough(`${at}|${path}`, async () => {
+      try { live = { value: await ask() }; }
+      catch (e) {
+        if (!(e instanceof VaultRequestError) || ![403, 404, 410].includes(e.status)) throw e;
+        refused = e; return new Response(null, { status: e.status });
+      }
+      if (scope() !== at) throw new VaultRequestError(401, "Signed out."); // while the answer was on its way
+      return Response.json(live.value);
+    });
+    if (refused) throw refused;
+    return live ?? { value: (await r.json()) as T, kept: new Date(Number(r.headers.get("x-prism-cache-stored"))).toISOString() };
+  } catch (e) {
+    if (e instanceof VaultRequestError && e.status === 401) await cacheDeleteScope(at); // no access: no copies either
+    throw e;
+  } finally { if (scope() !== at) await cacheDeleteScope(at); }
+}
+
+/** The page as the vault has it now, because this device just wrote it. */
+export async function keepPage(at: string, note: Note): Promise<void> {
+  const key = `${at}|${pageKey(note.id)}`, plain = Object.fromEntries(Object.entries(note).filter(([k]) => !k.startsWith("_")));
+  await cacheDelete(key); // an older answer may still wait to be stored
+  if (at && scope() === at) await cachePut(key, JSON.stringify(plain), JSON_TYPE);
+  if (scope() !== at) await cacheDelete(key);
+}
+export const forgetPage = (id: string) => cacheDelete(`${scope()}|${pageKey(id)}`);
+/** The vault's list is what this person may see now: a page it no longer names is not kept. */
+export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));
+
+/** At the start of the app. Nobody signed in: nothing stays, whatever an earlier tab left behind. */
+export function startOffline(): void {
+  setProtectedCacheKeys([]); // no page is pinned here: the cache may always make room
+  const at = scope();
+  if (!at) { void clearReadCache(); return; }
+  void sweepReadCache();
+  // Another tab signed out, or in as somebody else: what this one still holds in hand goes too.
+  window.addEventListener("storage", () => { if (scope() !== at) void cacheDeleteScope(at); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && scope() === at) void flushPendingCacheWrites(); }); // a phone may end the app now
+}

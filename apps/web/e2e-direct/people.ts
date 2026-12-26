@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Browser, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
+import type { Browser, BrowserContext, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
@@ -95,6 +95,12 @@ export async function throughHub(page: Page, stack: Stack, site: Site, who: Pers
  *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
 const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
 
+/** The worker has the app's files and answers for this page. */
+export const controlled = (page: Page) => page.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 60_000 });
+
+/** Who has typed their password at a hub already: a hub takes only a few sign-ins a minute, so the next browser starts with that. */
+const atHub = new WeakMap<Person, Awaited<ReturnType<BrowserContext["cookies"]>>>();
+
 export type Someone = Awaited<ReturnType<typeof person>>;
 /** A person in their own browser, signed in, with every request it makes on record. */
 export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }) {
@@ -111,17 +117,22 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
     addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
   });
   page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
+  await context.addCookies(atHub.get(who) ?? []);
   await connect(page, stack, site, who);
+  atHub.set(who, await context.cookies(stack.hub));
   const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
   const editor = page.locator(".prose-editor");
-  return {
+  const me = {
     who, id, context, page, requests, errors, editor,
-    open: async (record: string) => { await page.goto(`${site.origin}/#page=${record}`); await page.reload(); await editor.waitFor(); await sleep(1500); },
+    open: async (record: string) => { await me.page.goto(`${site.origin}/#page=${record}`); await me.page.reload(); await me.editor.waitFor(); await sleep(1500); },
+    /** Close the tab, and open the app again, at a page or not, in a new one. */
+    reopen: async (record?: string) => { const next = await context.newPage(); await me.page.close(); me.page = next; me.editor = next.locator(".prose-editor"); await next.goto(`${site.origin}/${record ? `#page=${record}` : ""}`); },
     /** Click at the end of a paragraph and type. */
-    type: async (paragraph: string, text: string) => { await editor.locator(":scope > *", { hasText: paragraph }).first().click(); await page.keyboard.press("End"); await page.keyboard.type(text, { delay: 15 }); },
-    text: async () => (await editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
+    type: async (paragraph: string, text: string) => { await me.editor.locator(":scope > *", { hasText: paragraph }).first().click(); await me.page.keyboard.press("End"); await me.page.keyboard.type(text, { delay: 15 }); },
+    text: async () => (await me.editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
     offline: (yes: boolean) => context.setOffline(yes),
   };
+  return me;
 }
 
 /** Out through the account menu at the foot of the sidebar. */
