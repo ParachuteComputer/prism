@@ -28,7 +28,7 @@ interface PendingSaveHandle {
    *  failed  a save failed and the draft is only in this editor
    */
   state: () => EditorSaveState;
-  /** The content this editor last wrote successfully, or was refused and keeps on the device (null = neither yet). */
+  /** The content this editor last wrote successfully, or keeps on the device after a refusal or a clash (null = neither yet). */
   saved: () => string | null;
   /** The revision (`updatedAt`) this editor's content is built on. */
   base: () => string | null;
@@ -273,6 +273,7 @@ export function useAutoSave(
             await client.preserveDraft(noteId, content, sourceScope, "conflict");
             stillTyped();
             parkedRef.current = true;
+            refusedRef.current = false; // it is a question now, and says so
             lastContentRef.current = content;
             setSaveError("This page changed somewhere else. Your version is saved on this device — open “Needs review” to compare before applying it.");
           } catch {
@@ -312,18 +313,21 @@ export function useAutoSave(
 
   useEffect(() => {
     /**
-     * After a refusal the page may be read back as the DRAFT, under a revision whose text this editor never saw:
+     * After a refusal or a clash the page may be read back as the DRAFT, under a revision whose text this editor never saw:
      * its base stays where it is until the device holds nothing of this page and the server itself answers with this
      * editor's own last words. Then they have been sent after all, and all is well again.
      */
+    const draftWaits = () => refusedRef.current || parkedRef.current;
     const sentAfterAll = async () => {
-      if (client.scope?.() !== sourceScope || (await client.hasPendingWritesFor?.(noteId)) !== false) return;
+      const allSent = async () => client.scope?.() === sourceScope && (await client.hasPendingWritesFor?.(noteId)) === false;
+      if (!(await allSent())) return;
       const now = await client.getNote(noteId, { fresh: true });
-      if (!refusedRef.current || client.scope?.() !== sourceScope || now.content !== lastContentRef.current) return;
+      // Asked again: what was put on the device during the read is in that answer too.
+      if (!(await allSent()) || inFlight.current || !draftWaits() || client.scope?.() !== sourceScope || now.content !== lastContentRef.current) return;
       baseRef.current = { id: noteId, base: now.updatedAt ?? baseRef.current.base, content: now.content };
-      refusedRef.current = heldRef.current = queuedRef.current = false;
+      refusedRef.current = parkedRef.current = heldRef.current = queuedRef.current = false;
       wroteRef.current = true;
-      if (!pendingRef.current && !inFlight.current) touchedRef.current = false;
+      if (!pendingRef.current) touchedRef.current = false;
       setSaveError(null);
       if (client.pageFormat) settledListeners.forEach((fn) => fn());
     };
@@ -350,11 +354,11 @@ export function useAutoSave(
         : heldRef.current ? "failed"
         : pendingRef.current || inFlight.current !== null || touchedRef.current ? "dirty"
         : "clean",
-      saved: () => (wroteRef.current || refusedRef.current ? lastContentRef.current : null),
+      saved: () => (wroteRef.current || draftWaits() ? lastContentRef.current : null),
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
       rebase: (updatedAt) => {
-        if (refusedRef.current) { void sentAfterAll().catch(() => undefined); return; }
+        if (draftWaits()) { void sentAfterAll().catch(() => undefined); return; }
         baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false;
       },
       mergedAt: () => mergedAtRef.current,
@@ -365,7 +369,11 @@ export function useAutoSave(
     const set = pendingSaves.get(noteId) ?? new Set<PendingSaveHandle>();
     set.add(handle);
     pendingSaves.set(noteId, set);
+    // The device has just delivered something of this page: a re-read may have come a moment before that was on record.
+    const confirmed = (event: Event) => { if (draftWaits() && (event as CustomEvent<{ noteId?: string }>).detail?.noteId === noteId) void sentAfterAll().catch(() => undefined); };
+    window.addEventListener("prism:note-confirmed", confirmed);
     return () => {
+      window.removeEventListener("prism:note-confirmed", confirmed);
       set.delete(handle);
       if (set.size === 0) pendingSaves.delete(noteId);
     };

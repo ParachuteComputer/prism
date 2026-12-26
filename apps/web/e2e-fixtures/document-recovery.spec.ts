@@ -237,25 +237,48 @@ for (const closed of [false, true]) {
     await page.evaluate(() => (window as any).release());
     // The refused text waits for review, and the undone one behind it.
     await expect.poll(async () => (await drafts(page)).map((d) => [d.state, d.body.includes("TAKEN_BACK")])).toEqual([["blocked", true], ["queued", false]]);
-    await applyDraft(page); expect(await storedText(page)).toMatch(/ SAVED\.<\/p>$/);
+    await applyDraft(page); const end = await storedText(page); expect(end).toContain("SAVED."); expect(end).not.toContain("TAKEN_BACK");
   });
 }
 
-test("a refused draft that waits doesn't hide somebody else's edit once another tab lets it go", async ({ page }) => {
+for (const [status, says] of [[403, "It has not been sent."], [409, "open “Needs review”"]] as const) {
+  test(`a draft that waits after a ${status} doesn't hide somebody else's edit once another tab lets it go`, async ({ page }) => {
+    await page.goto(path);
+    await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
+    const editor = page.locator(".tiptap[contenteditable=true]"), footer = page.locator(".document-save-footer");
+    await expect(editor).toBeVisible();
+    await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" SAVED."); await editor.press("ControlOrMeta+s"); await expect(footer).toContainText(/Saved \d/);
+    await page.evaluate(async (status) => {
+      await fetch("/api/notes/field-notes", { method: "PATCH", body: JSON.stringify({ content: "<p>Theirs.</p>" }) });
+      const c = (window as any).prismFixtureControls; c.rejectWriteStatus = status; c.rejectWrite = true;
+    }, status);
+    await editor.pressSequentially(" MINE"); await editor.press("ControlOrMeta+s"); await expect(footer).toContainText(says);
+    const reads = () => page.evaluate(() => (window as any).prismFixtureReads.filter((id: string) => id === "field-notes").length);
+    const readAgain = async () => { const before = await reads(); await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await expect.poll(reads).toBeGreaterThan(before); await page.waitForTimeout(1000); };
+    // Read while the draft waits, the page shows the draft under the newest revision: not one this editor has seen.
+    await readAgain();
+    await emptyOutbox(page); await readAgain();
+    await expect(page.getByTestId("remote-update-review")).toContainText("Theirs."); await expect(editor).toContainText("MINE");
+  });
+}
+
+test("a clash after a refusal stays a question: saving again neither renames it nor asks twice", async ({ page }) => {
   await page.goto(path);
   await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
-  const editor = page.locator(".tiptap[contenteditable=true]");
+  const editor = page.locator(".tiptap[contenteditable=true]"), footer = page.locator(".document-save-footer");
   await expect(editor).toBeVisible();
   await page.evaluate(() => (window as any).prismFixtureControls.rejectWrite = true);
-  await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" MINE"); await editor.press("ControlOrMeta+s");
-  await expect(page.locator(".document-save-footer")).toContainText("It has not been sent.");
-  const reads = () => page.evaluate(() => (window as any).prismFixtureReads.filter((id: string) => id === "field-notes").length);
-  const readAgain = async () => { const before = await reads(); await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await expect.poll(reads).toBeGreaterThan(before); await page.waitForTimeout(1000); };
-  // Read while the draft waits, the page shows the draft under the newest revision: not one this editor has seen.
-  await page.evaluate(async () => { (window as any).prismFixtureControls.rejectWrite = false; await fetch("/api/notes/field-notes", { method: "PATCH", body: JSON.stringify({ content: "<p>Theirs.</p>" }) }); });
-  await readAgain();
-  await emptyOutbox(page); await readAgain();
-  await expect(page.getByTestId("remote-update-review")).toBeVisible(); await expect(editor).toContainText("MINE");
+  await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" REFUSED"); await editor.press("ControlOrMeta+s");
+  await expect(footer).toContainText("It has not been sent.");
+  await emptyOutbox(page);
+  await page.evaluate(async () => {
+    const c = (window as any).prismFixtureControls; c.rejectWrite = false;
+    await fetch("/api/notes/field-notes", { method: "PATCH", body: JSON.stringify({ content: "<p>Theirs.</p>" }) }); c.rejectWriteStatus = 409; c.rejectWrite = true;
+  });
+  await editor.pressSequentially(" CLASH"); await editor.press("ControlOrMeta+s");
+  await expect(footer).toContainText("open “Needs review”");
+  await editor.press("ControlOrMeta+s"); await page.waitForTimeout(1500);
+  await expect(footer).toContainText("open “Needs review”"); expect((await drafts(page)).map((d) => d.state)).toEqual(["conflict"]);
 });
 
 test("the notice about an unsent draft stays when the page only moved on without it", async ({ page }) => {
