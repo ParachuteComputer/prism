@@ -61,8 +61,8 @@ const records: VaultClient = {
 
   listNotes: async (f) => (await current(() => standing(() => byTag(f?.tag, { path_prefix: f?.path, include_body: !f?.lean }, f?.limit ?? LIST_DEFAULT_LIMIT, f?.offset)))).map(toNote),
   listTree: async () => {
-    const { value, kept } = await current(() => readOr("/tree", () => standing(tree)));
-    if (!kept) void onlyThese(value.map((r) => r.id));
+    const asked = Date.now(), { value, kept } = await current(() => readOr("/tree", () => standing(tree)));
+    if (!kept) void onlyThese(value.map((r) => r.id), asked);
     return value;
   },
   getNote: async (id, options) => {

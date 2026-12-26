@@ -78,8 +78,8 @@ export async function current<T>(ask: () => Promise<T>): Promise<T> {
   const { generation } = cacheMark(), answer = await ask();
   return generation === cacheMark().generation ? answer : ask();
 }
-/** The vault's list is what this person may see now: a page it no longer names is not kept. */
-export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));
+/** The vault's list is what this person may see now: a page it no longer names is not kept, unless it was kept since the list was asked for. */
+export const onlyThese = (ids: Iterable<string>, askedAt: number) => reconcileCachedNotes(scope(), new Set(ids), askedAt);
 
 /** At the start of the app. Nobody signed in: nothing stays, whatever an earlier tab left behind. */
 export function startOffline(): void {

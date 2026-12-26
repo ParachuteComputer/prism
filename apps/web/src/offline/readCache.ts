@@ -95,6 +95,8 @@ interface IndexRow {
   at: number;
   /** When the body was last confirmed by the server (rows written before this field: `at`). */
   stored?: number;
+  /** When a stored tree was asked for: one asked for earlier does not replace it. */
+  asked?: number;
   /** Fingerprint of the stored body (trees only): an unchanged tree is not written again. */
   print?: string;
 }
@@ -221,7 +223,7 @@ const idle = (fn: () => void) => {
 };
 function schedulePut(key: string, body: string, contentType: string, mark: CacheMark, revision?: RevisionOf): void {
   const before = waiting.get(key);
-  if (revision && before && before.stored > mark.at && revision(before.body) > revision(body)) return;
+  if (before && (isTreeKey(key) ? before.mark.at > mark.at : revision && before.stored > mark.at && revision(before.body) > revision(body))) return;
   waiting.set(key, { body, contentType, stored: Date.now(), mark, revision });
   if (putScheduled) return;
   putScheduled = true;
@@ -273,39 +275,40 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
 }
 
 export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf): Promise<void> {
-  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return;
+  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return revision && cacheDelete(key); // the page is that text now, not the one kept before
+  const older = revision && waiting.get(key);
+  if (older && revision!(older.body) < revision!(body)) waiting.delete(key);
   try {
     return await withDb(async (db) => {
+      await pendingPrints.get(key);
+      // One transaction from the look to the write: nobody else's write comes between.
+      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
+      const idx = await result<IndexRow | undefined>(index.get(key));
+      const asked = isTreeKey(key) ? mark.at : undefined;
+      if (asked && idx?.asked && idx.asked > asked && idx.asked <= Date.now()) return;
+      if (revision && idx && (idx.stored ?? idx.at) > mark.at) {
+        const row = await result<BodyRow | undefined>(bodies.get(key));
+        if (row && revision(row.body) > revision(body)) return;
+      }
       // When the server sent the SAME body again, only its freshness is recorded. For a tree (megabytes,
       // fetched on every start and sidebar change) and, since L-1, for every key: an event-driven
       // refetch of an unchanged list or page used to rewrite the whole body.
-      {
-        await pendingPrints.get(key);
-        const t0 = db.transaction(["bodies", "index"], "readwrite");
-        const idx = await result<IndexRow | undefined>(t0.objectStore("index").get(key));
-        // Hashed only when it CAN be the same body: same length as the one stored (and that one has a print).
-        const now = allowed(key, body, mark);
-        if (now === null) return;
-        if (revision && idx && (idx.stored ?? idx.at) > mark.at) {
-          const row = await result<BodyRow | undefined>(t0.objectStore("bodies").get(key));
-          if (row && revision(row.body) > revision(body)) return;
-        }
-        if (now === body && idx?.print && idx.size === body.length) {
-          cacheStats.compared++;
-          if (idx.print === fingerprint(body) && (await result<number>(t0.objectStore("bodies").count(key))) === 1) {
-            t0.objectStore("index").put({ ...idx, at: Date.now(), stored: Date.now() });
-            await done(t0);
-            cacheStats.unchangedSkips++;
-            return;
-          }
-        }
-      }
+      // Hashed only when it CAN be the same body: same length as the one stored (and that one has a print).
+      const there = idx?.print && idx.size === body.length ? await result<number>(bodies.count(key)) : 0;
       const now = allowed(key, body, mark); // in the same turn as the write: a clear that comes now comes after it
       if (now === null) return;
       const stored = Date.now();
-      const t = db.transaction(["bodies", "index"], "readwrite");
-      t.objectStore("bodies").put({ key, body: now, contentType } satisfies BodyRow);
-      t.objectStore("index").put({ key, size: now.length, at: stored, stored } satisfies IndexRow);
+      if (idx && there === 1 && now === body) {
+        cacheStats.compared++;
+        if (idx.print === fingerprint(body)) {
+          index.put({ ...idx, at: stored, stored, asked });
+          await done(t);
+          cacheStats.unchangedSkips++;
+          return;
+        }
+      }
+      bodies.put({ key, body: now, contentType } satisfies BodyRow);
+      index.put({ key, size: now.length, at: stored, stored, asked } satisfies IndexRow);
       await done(t);
       cacheStats.bodyWrites++;
       printLater(key, now, stored);
@@ -313,6 +316,7 @@ export async function cachePut(key: string, body: string, contentType: string, m
     });
   } catch {
     /* cache is best-effort */
+    if (revision) await cacheDelete(key); // no room for the newer text: better none than the older
   }
 }
 
@@ -430,21 +434,21 @@ export async function cacheDeletePrefix(prefix: string): Promise<void> {
  * Access reconciliation (review M4): after a successful tree fetch, any cached
  * page of this audience that the tree no longer lists (access revoked, trashed,
  * deleted) is evicted — and, because list/graph responses may embed its text,
- * those are dropped too when anything was revoked.
+ * those are dropped too when anything was revoked. A page kept since the tree was asked for (`askedAt`) may be newer than it, and stays.
  */
-export async function reconcileCachedNotes(scopePrefix: string, visibleIds: Set<string>): Promise<number> {
-  for (const k of [...waiting.keys()]) {
-    if (!k.startsWith(scopePrefix + "|")) continue;
+export async function reconcileCachedNotes(scopePrefix: string, visibleIds: Set<string>, askedAt = Infinity): Promise<number> {
+  for (const [k, w] of [...waiting]) {
+    if (!k.startsWith(scopePrefix + "|") || w.stored >= askedAt) continue;
     const m = k.slice(scopePrefix.length + 1).match(/^\/notes\/([^/?]+)/);
     if (m && !decodeURIComponent(m[1]!).startsWith("offline-") && !visibleIds.has(decodeURIComponent(m[1]!))) waiting.delete(k);
   }
   try {
     return await withDb(async (db) => {
-      const keys = (await result<IDBValidKey[]>(db.transaction("index").objectStore("index").getAllKeys())) as string[];
-      const mine = keys.filter((k) => k.startsWith(scopePrefix + "|"));
+      const rows = await result<IndexRow[]>(db.transaction("index").objectStore("index").getAll()), since = new Set(rows.filter((r) => (r.stored ?? r.at) >= askedAt).map((r) => r.key));
+      const mine = rows.map((r) => r.key).filter((k) => k.startsWith(scopePrefix + "|"));
       const revoked = mine.filter((k) => {
         const m = k.slice(scopePrefix.length + 1).match(/^\/notes\/([^/?]+)/);
-        if (!m) return false;
+        if (!m || since.has(k)) return false;
         const id = decodeURIComponent(m[1]!);
         return !id.startsWith("offline-") && !visibleIds.has(id);
       });

@@ -36,7 +36,7 @@ test("sidebar account menu → Sign out ends the session and clears offline cach
   await expect.poll(async () => (await state(page)).signedOut).toBe("1");
   await expect.poll(async () => (await state(page)).cached).toEqual([]);
   // The read cache's own count stays (src/offline/readCache.ts), and is only a count.
-  expect(await page.evaluate(() => localStorage.getItem("prism:cache-generation"))).toMatch(/^\d+\.[a-z0-9]{1,8}$/);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("prism:cache-generation") ?? "").catch(() => "")).toMatch(/^\d+\.[a-z0-9]{1,8}$/);
 });
 
 test("Settings → Account → Sign out", async ({ page }) => {

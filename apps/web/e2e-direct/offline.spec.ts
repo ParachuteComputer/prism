@@ -453,6 +453,32 @@ test("an older answer in another tab, and two saves at once: the newest text is 
   await ana.context.close();
 });
 
+type Writing = { prismClient: Client & { updateNote(id: string, p: object): Promise<unknown>; createNote(p: object): Promise<{ id: string }> } };
+test("a save is what is kept: over an answer still waiting to be stored, and even where it can't be stored itself", async ({ browser }) => {
+  const rec = await api.make("Late/Waiting", "Old.\n"), full = await api.make("Late/Full", "Old too.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, full.id, "Old too."); await until("kept", async () => (await copies(ana.page, "Old too.")).length > 0);
+  const save = (id: string, body: string, was: string) => ana.page.evaluate(([id, content, baseContent]) => (window as never as Writing).prismClient.getNote(id!, { fresh: true }).then((n) => (window as never as Writing).prismClient.updateNote(id!, { content, baseContent, ifUpdatedAt: (n as { updatedAt: string }).updatedAt })), [id, body, was]);
+  await ana.page.evaluate(() => { const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (...a) { if ((a[0] as { body?: string }).body?.includes("New too.")) throw new DOMException("full", "QuotaExceededError"); return put.apply(this, a); }; });
+  await save(full.id, "New too.\n", "Old too.\n"); await until("the older text is not kept as if it were the page", async () => (await copies(ana.page, "Old too.")).length === 0);
+  await ana.page.evaluate(() => { window.requestIdleCallback = () => 0; });
+  await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), rec.id); await save(rec.id, "New.\n", "Old.\n"); await until("kept", async () => (await copies(ana.page, "New.")).length > 0);
+  await ana.offline(true);
+  expect(await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content), rec.id)).toBe("New.\n");
+  await ana.context.close();
+});
+
+test("a list asked for before I made a page does not take that page away, nor stand over a later list", async ({ browser }) => {
+  const rec = await api.make("Late/First", "First.\n"), ana = await person(browser, stack, site, stack.people[0]); await until("the list is kept", async () => (await copies(ana.page, rec.id)).length > 0);
+  let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
+  await ana.context.route("**/api/records?**", async (r) => { if (held) return r.fallback(); held++; const answer = await r.fetch(); await landing; await r.fulfill({ response: answer }); });
+  const early = ana.page.evaluate(() => (window as never as Writing).prismClient.listTree().then(() => 0)); await until("asked", () => held > 0); await sleep(300);
+  const made = await ana.page.evaluate(() => (window as never as Writing).prismClient.createNote({ content: "Made.\n", path: "Late/Made" }).then((n) => n.id));
+  await ana.page.evaluate(() => (window as never as Writing).prismClient.listTree().then(() => 0)); await until("both kept", async () => (await copies(ana.page, made)).length === 2);
+  land(); await early; await sleep(2500);
+  expect(await copies(ana.page, made)).toHaveLength(2);
+  await ana.context.close();
+});
+
 test("a page that is gone when a file is put on it is not kept", async ({ browser }) => {
   const rec = await api.make("Late/File", "Hazel.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await readable(ana, rec.id, "Hazel.");
