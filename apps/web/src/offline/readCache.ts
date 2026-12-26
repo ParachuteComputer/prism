@@ -113,18 +113,27 @@ function generation(): string {
   try { shared = localStorage.getItem(GENERATION_KEY); } catch { /* private mode */ }
   return `${clears}|${shared ?? ""}`;
 }
-function newGeneration(): void {
+function newGeneration(): boolean {
   clears++;
   // The random end: two tabs that clear at the same moment make two generations, not one.
-  try { localStorage.setItem(GENERATION_KEY, `${(parseInt(localStorage.getItem(GENERATION_KEY) ?? "", 10) || 0) + 1}.${Math.random().toString(36).slice(2, 10)}`); } catch { /* this tab's count */ }
+  try { localStorage.setItem(GENERATION_KEY, `${(parseInt(localStorage.getItem(GENERATION_KEY) ?? "", 10) || 0) + 1}.${Math.random().toString(36).slice(2, 10)}`); return true; } catch { return false; /* full, or private mode */ }
 }
-/** Keys taken out one by one (a refused page, and the tree that named it), by when. */
-let refusals = 0;
-const refusedAt = new Map<string, number>();
+/** Notes the server refused, and notes this tab wrote, each with its place in one count. */
+let events = 0;
+const refusedAt = new Map<string, number>(), writtenAt = new Map<string, number>();
+const noteKey = (scope: string, id: string) => `${scope}|/notes/${encodeURIComponent(id)}`;
 /** Where the cache stood when a request began. */
-export interface CacheMark { generation: string; refusals: number }
-export const cacheMark = (): CacheMark => ({ generation: generation(), refusals });
-const outdated = (key: string, mark: CacheMark): boolean => mark.generation !== generation() || (refusedAt.get(key) ?? 0) > mark.refusals;
+export interface CacheMark { generation: string; events: number }
+export const cacheMark = (): CacheMark => ({ generation: generation(), events });
+/** Was this note refused after the mark? Then an answer asked for before must not name it. */
+export const refusedSince = (scope: string, id: string, mark: CacheMark): boolean => (refusedAt.get(noteKey(scope, id)) ?? 0) > mark.events;
+/** What of an answer may still be kept: nothing after a clear, a refusal or a newer write; a tree without the notes refused meanwhile. */
+function allowed(key: string, body: string, mark: CacheMark): string | null {
+  if (mark.generation !== generation() || Math.max(refusedAt.get(key) ?? 0, writtenAt.get(key) ?? 0) > mark.events) return null;
+  if (mark.events === events || !refusedAt.size || !isTreeKey(key)) return body;
+  const scope = key.slice(0, key.indexOf("|")), rows = JSON.parse(body) as { id: string }[], left = rows.filter((r) => !refusedSince(scope, r.id, mark));
+  return left.length === rows.length ? body : JSON.stringify(left);
+}
 
 let dbp: Promise<IDBDatabase> | null = null;
 /** Keys the LRU never evicts: pages kept "Available offline" (NP-OF-04). */
@@ -209,7 +218,6 @@ const idle = (fn: () => void) => {
   else setTimeout(fn, 50);
 };
 function schedulePut(key: string, body: string, contentType: string, mark: CacheMark): void {
-  if (outdated(key, mark)) return;
   waiting.set(key, { body, contentType, stored: Date.now(), mark });
   if (putScheduled) return;
   putScheduled = true;
@@ -238,8 +246,8 @@ export async function flushPendingCacheWrites(): Promise<void> {
 }
 
 export async function cacheGet(key: string): Promise<{ body: string; contentType: string; stored?: number } | null> {
-  const w = waiting.get(key);
-  if (w && !outdated(key, w.mark)) return { body: w.body, contentType: w.contentType, stored: w.stored };
+  const w = waiting.get(key), now = w ? allowed(key, w.body, w.mark) : null;
+  if (w && now !== null) return { body: now, contentType: w.contentType, stored: w.stored };
   try {
     return await withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
@@ -272,8 +280,9 @@ export async function cachePut(key: string, body: string, contentType: string, m
         const t0 = db.transaction(["bodies", "index"], "readwrite");
         const idx = await result<IndexRow | undefined>(t0.objectStore("index").get(key));
         // Hashed only when it CAN be the same body: same length as the one stored (and that one has a print).
-        if (outdated(key, mark)) return;
-        if (idx?.print && idx.size === body.length) {
+        const now = allowed(key, body, mark);
+        if (now === null) return;
+        if (now === body && idx?.print && idx.size === body.length) {
           cacheStats.compared++;
           if (idx.print === fingerprint(body) && (await result<number>(t0.objectStore("bodies").count(key))) === 1) {
             t0.objectStore("index").put({ ...idx, at: Date.now(), stored: Date.now() });
@@ -283,19 +292,28 @@ export async function cachePut(key: string, body: string, contentType: string, m
           }
         }
       }
-      if (outdated(key, mark)) return; // in the same turn as the write: a clear that comes now comes after it
+      const now = allowed(key, body, mark); // in the same turn as the write: a clear that comes now comes after it
+      if (now === null) return;
       const stored = Date.now();
       const t = db.transaction(["bodies", "index"], "readwrite");
-      t.objectStore("bodies").put({ key, body, contentType } satisfies BodyRow);
-      t.objectStore("index").put({ key, size: body.length, at: stored, stored } satisfies IndexRow);
+      t.objectStore("bodies").put({ key, body: now, contentType } satisfies BodyRow);
+      t.objectStore("index").put({ key, size: now.length, at: stored, stored } satisfies IndexRow);
       await done(t);
       cacheStats.bodyWrites++;
-      printLater(key, body, stored);
+      printLater(key, now, stored);
       await evict(db);
     });
   } catch {
     /* cache is best-effort */
   }
+}
+
+/** What this device just wrote to the server: an answer asked for before it is older, and no longer replaces it. */
+export async function cacheWritten(key: string, body: string, contentType: string, mark: CacheMark): Promise<void> {
+  if (allowed(key, body, mark) === null) return;
+  writtenAt.set(key, ++events);
+  waiting.delete(key);
+  await cachePut(key, body, contentType);
 }
 
 export async function cacheDelete(key: string): Promise<void> {
@@ -313,23 +331,20 @@ export async function cacheDelete(key: string): Promise<void> {
 }
 
 /**
- * The server refused one note: its body goes, and its row in the cached tree, in one transaction. An answer
- * asked for before this, for the note or the tree, is not written any more.
+ * The server refused one note: its body goes, and its row in the cached tree, in one transaction. Of an answer
+ * asked for before this, the note is not written any more, nor its row in a tree (`allowed`).
  */
 export async function forgetCachedNote(scope: string, id: string): Promise<void> {
-  const note = `${scope}|/notes/${encodeURIComponent(id)}`, tree = `${scope}|/tree`;
-  const without = (body: string) => JSON.stringify((JSON.parse(body) as { id: string }[]).filter((r) => r.id !== id));
-  refusals++; refusedAt.set(note, refusals); refusedAt.set(tree, refusals);
+  const note = noteKey(scope, id), tree = `${scope}|/tree`;
+  refusedAt.set(note, ++events);
   waiting.delete(note);
-  const w = waiting.get(tree);
-  if (w) waiting.set(tree, { ...w, body: without(w.body), mark: { ...w.mark, refusals } });
   try {
     return await withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
       bodies.delete(note); index.delete(note);
       const row = await result<BodyRow | undefined>(bodies.get(tree)), idx = await result<IndexRow | undefined>(index.get(tree));
       if (row && idx) {
-        const body = without(row.body);
+        const body = JSON.stringify((JSON.parse(row.body) as { id: string }[]).filter((r) => r.id !== id));
         if (body.length !== row.body.length) { bodies.put({ ...row, body }); index.put({ ...idx, size: body.length, print: undefined }); }
       }
       await done(t);
@@ -458,13 +473,14 @@ export async function clearLegacyApiCache(): Promise<void> {
 
 /** Drop everything (sign-out, 401, account switch). */
 export async function clearReadCache(): Promise<void> {
-  newGeneration(); // first, and at once: whatever is on its way belongs to the one before
-  refusedAt.clear();
+  const noted = newGeneration(); // first, and at once: whatever is on its way belongs to the one before
+  refusedAt.clear(); writtenAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
   protectedKeys = new Set();
   try {
     for (const key of Object.keys(localStorage)) if (LOCAL_PREFIXES.some((p) => key.startsWith(p))) localStorage.removeItem(key);
   } catch { /* private mode */ }
+  if (!noted) newGeneration(); // the storage was full: now there is room, and the other tabs hear of it
   // In-memory device-local state of the previous account goes too (the sidebar's open folders).
   try { window.dispatchEvent(new Event("prism:signed-out")); } catch { /* no window */ }
   await clearLegacyApiCache();

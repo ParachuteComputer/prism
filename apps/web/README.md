@@ -38,8 +38,8 @@ properties, and making, moving or trashing a page.
 - **What is kept: the rules** (each has its test in `e2e-direct/offline.spec.ts`).
   1. The read cache has one generation, shared by all tabs and new after every clear (signing out, access that ends, connecting anew, another
      person). A write carries the generation its question was asked under, and is dropped if that has changed.
-  2. A page the vault refuses (403, 404, 410) goes from the kept pages and from the kept list in one step, and no answer asked for before
-     that brings it back, in any tab.
+  2. A page the vault refuses (403, 404, 410) goes from the kept pages, the kept list and the calendar's list in one step, and no answer
+     asked for before that brings it back, in any tab. An answer asked for before this device's own save never replaces what was saved.
   3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer.
      Then what is kept is shown. An answer that keeps coming is waited for.
   4. "You" comes from this device's own record of its sign-ins, never from a name. A name an app chose for itself always reads "… (app)".

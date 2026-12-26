@@ -1,7 +1,6 @@
 /** The vault's own live socket as Prism's invalidation channel: "this page changed" → the open views read it again. */
 import type { InvalidationSource } from "@prism/core/shell";
 import { key, scope, session, vaultUrl } from "./hub";
-import { forgetPage } from "./offline";
 
 type Handlers = Parameters<InvalidationSource["open"]>[0];
 let current: Handlers | null = null;
@@ -22,7 +21,7 @@ export const liveSource = (onOpen: () => void): InvalidationSource => ({
       ws.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as { type: string; done?: boolean; id?: string; note?: { id: string; path?: string; tags?: string[]; metadata?: Record<string, unknown> } };
         if (m.type === "snapshot" && m.done) { tries = 0; h.onOpen(); onOpen(); }
-        else if (m.type === "remove" && m.id) { rows.delete(m.id); void forgetPage(who, m.id); h.onEvent({ type: "note", id: m.id, op: "remove", tree: true }); }
+        else if (m.type === "remove" && m.id) { rows.delete(m.id); h.onEvent({ type: "note", id: m.id, op: "remove", tree: true }); }
         else if (m.type === "upsert" && m.note) {
           const { id, path, tags, metadata } = m.note;
           const row = JSON.stringify([path, tags, metadata?.icon, metadata?.title, metadata?.type, metadata?.prism_order]);

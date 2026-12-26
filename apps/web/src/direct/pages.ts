@@ -115,7 +115,7 @@ export function pagesOver(client: Host): Pages {
     },
     getNoteVersion: async (id, ix) => version(await about<Row>(id, "GET", `/versions/${ix}`)),
     restoreNoteVersion: async (id, ix, ifUpdatedAt) => {
-      try { return toNote(await vault<Rec>("POST", `${at(id)}/restore`, { version_ix: ix, if_updated_at: ifUpdatedAt })); }
+      try { return toNote(await about<Rec>(id, "POST", "/restore", { version_ix: ix, if_updated_at: ifUpdatedAt })); }
       catch (e) { throw e instanceof VaultRequestError && e.status === 409 ? new HistoryConflictError() : e; }
     },
 

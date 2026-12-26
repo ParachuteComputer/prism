@@ -5,7 +5,7 @@
  * edits still name the revision they were typed on, and the vault judges them.
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
-import { cacheDelete, cacheDeleteScope, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
+import { cacheDelete, cacheDeleteScope, cacheMark, cacheWritten, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
 import { LATE, scope, session, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
@@ -36,10 +36,12 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
 }
 
 /** One question to the vault about one page. A refusal takes what this device keeps of it along, whoever asked and why. */
-export async function about<T>(id: string, method: "GET" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
+export async function about<T>(id: string, method: "GET" | "POST" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
   const at = scope();
   try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
   catch (e) {
+    // To a POST, "not there" may mean what it names (a version, a file): the page itself is asked.
+    if (method === "POST") { if (e instanceof VaultRequestError && GONE.includes(e.status)) await about(id, "GET", "?include_body=false").catch(() => undefined); throw e; }
     // A save refused with 403 says nothing about reading, and a version that isn't there nothing about its page.
     if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
     throw e;
@@ -53,18 +55,25 @@ export type Hold = ReturnType<typeof hold>;
 /** The page as the vault has it now, because this device just wrote it. */
 export async function keepPage({ at, mark }: Hold, note: Note): Promise<void> {
   const key = `${at}|${pageKey(note.id)}`, plain = Object.fromEntries(Object.entries(note).filter(([k]) => !k.startsWith("_")));
-  await cacheDelete(key); // an older answer may still wait to be stored
-  if (at && scope() === at && !session()?.ended) await cachePut(key, JSON.stringify(plain), JSON_TYPE, mark);
+  await cacheDelete(key);
+  if (at && scope() === at && !session()?.ended) await cacheWritten(key, JSON.stringify(plain), JSON_TYPE, mark);
   if (scope() !== at) await cacheDelete(key);
 }
 const others = new BroadcastChannel("prism-direct:refused"); // a tab may have asked for the page before this one was refused it
 others.onmessage = (e: MessageEvent<{ at: string; id: string }>) => void forgetHere(e.data.at, e.data.id);
-/** The copy of the page, its row in the kept list, and the calendar's own copy, which may name it. */
+/** The copy of the page, its row in the kept list, and its event in the calendar's own list. */
 function forgetHere(at: string, id: string): Promise<void> {
-  localStorage.removeItem(`prism:calendar-listing:${at}`);
+  const listed = `prism:calendar-listing:${at}`, now = localStorage.getItem(listed);
+  try { if (now?.includes(id)) { const all = JSON.parse(now) as { events: { vaultNoteId?: string }[] }; localStorage.setItem(listed, JSON.stringify({ ...all, events: all.events.filter((e) => e.vaultNoteId !== id) })); } } catch { localStorage.removeItem(listed); }
   return forgetCachedNote(at, id);
 }
 export const forgetPage = (at: string, id: string): Promise<void> => { others.postMessage({ at, id }); return forgetHere(at, id); };
+/** A list as it stands when it lands, wherever it is kept then: without a page refused meanwhile, and asked for anew if the cache was cleared. */
+export async function standing<T extends { id: string }>(ask: () => Promise<T[]>, again = true): Promise<T[]> {
+  const at = scope(), mark = cacheMark(), rows = await ask();
+  if (again && mark.generation !== cacheMark().generation) return standing(ask, false);
+  return rows.filter((r) => !refusedSince(at, r.id, mark));
+}
 /** The vault's list is what this person may see now: a page it no longer names is not kept. */
 export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));
 

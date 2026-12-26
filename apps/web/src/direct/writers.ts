@@ -31,7 +31,7 @@ export function writers(vias: unknown[] = []): Promise<Names> {
 
 /** A name the app chose for itself, marked as one: it may call itself "You". Signs that can't be seen, or turn the line round, go. */
 const named = (n: Named | undefined, kind: "agent" | "app") => {
-  const name = [...(n?.name ?? "").replace(/\p{C}/gu, "").replace(/\s+/g, " ").trim()];
+  const name = [...(n?.name ?? "").replace(/\s+/g, " ").replace(/[\p{C}\u115f\u1160\u2800\u3164\uffa0]/gu, "").replace(/ +/g, " ").trim()];
   return name.length ? `${name.slice(0, 60).join("")}${name.length > 60 ? "…" : ""} (${kind})` : "Another app";
 };
 
