@@ -6,9 +6,10 @@
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
 import { cacheDelete, cacheDeleteScope, cachePut, clearReadCache, flushPendingCacheWrites, readThrough, reconcileCachedNotes, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
-import { scope } from "./hub";
+import { scope, vault } from "./hub";
+import { toNote, type Rec } from "./records";
 
-const JSON_TYPE = "application/json";
+const JSON_TYPE = "application/json", GONE = [403, 404, 410];
 export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
@@ -19,7 +20,7 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
     const r = await readThrough(`${at}|${path}`, async () => {
       try { live = { value: await ask() }; }
       catch (e) {
-        if (!(e instanceof VaultRequestError) || ![403, 404, 410].includes(e.status)) throw e;
+        if (!(e instanceof VaultRequestError) || !GONE.includes(e.status)) throw e;
         refused = e; return new Response(null, { status: e.status });
       }
       if (scope() !== at) throw new VaultRequestError(401, "Signed out."); // while the answer was on its way
@@ -32,6 +33,18 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
     throw e;
   } finally { if (scope() !== at) await cacheDeleteScope(at); }
 }
+
+/** One question to the vault about one page. A refusal takes this device's copy of it along, whoever asked and why. */
+export async function about<T>(id: string, method: "GET" | "PATCH", query = "", body?: unknown): Promise<T> {
+  const at = scope();
+  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
+  catch (e) {
+    // A save refused with 403 says nothing about reading.
+    if (e instanceof VaultRequestError && (method === "GET" ? GONE : GONE.slice(1)).includes(e.status)) await forgetPage(at, id);
+    throw e;
+  }
+}
+export const readPage = async (id: string) => toNote(await about<Rec>(id, "GET"));
 
 /** The page as the vault has it now, because this device just wrote it. */
 export async function keepPage(at: string, note: Note): Promise<void> {

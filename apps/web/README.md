@@ -36,13 +36,16 @@ connection is back. Not there offline: pages never opened here, pictures and fil
 or trashing a page.
 
 - **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
-  access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page the vault
-  no longer lists goes at the next look at the list; nothing is older than 30 days. Unsent words are kept apart, stay
+  access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page goes when
+  the vault refuses it or no longer lists it; nothing is older than 30 days. Unsent words are kept apart, stay
   after signing out (the app asks first), and are only shown to who typed them. After a change of access they go on as far as the new
   access reads their pages; the rest are counted, not shown, until access is back or they are discarded.
 - **The worker keeps this build's own files and nothing else**: never an answer from a hub or a vault, a key, or an address with a
   sign-in code. The build writes its list (`vite.direct.config.ts`). Beside them it notes
   which version ran last, whose files stay for a tab that began with it.
+- **Who wrote it.** History says "You" for what you wrote in Prism on this device, also before you connected again: the
+  device remembers the ids its sign-ins got (at most 100; ids, not keys). Any app can call itself Prism at a hub, so from another device your own edits
+  read "Prism", not "You".
 - **A new version** is fetched beside the running one and starts with the next start, when no other tab is open. No page is reloaded by itself.
 - **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`.
   Serve `direct-sw.js` and `direct.html` without long caching. Keep the last version's `assets/` for a while: a tab left open may still ask for them.

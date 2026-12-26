@@ -1,7 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { scope, vault } from "./hub";
-import { forgetPage, keepPage, onlyThese, pageKey, readOr } from "./offline";
+import { about, forgetPage, keepPage, onlyThese, pageKey, readOr, readPage } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
 import { kept, park, save, unsent } from "./saves";
@@ -54,8 +54,7 @@ async function tree(): Promise<NoteTreeEntry[]> {
     cursor = page.next_cursor;
   }
 }
-const read = async (id: string) => toNote(await vault<Rec>("GET", at(id)));
-const patch = (id: string, body: Record<string, unknown>) => vault<Rec>("PATCH", at(id), body);
+const patch = (id: string, body: Record<string, unknown>) => about<Rec>(id, "PATCH", "", body);
 
 const records: VaultClient = {
   scope,
@@ -70,8 +69,8 @@ const records: VaultClient = {
   getNote: async (id, options) => {
     const mine = options?.fresh ? null : unsent(id);
     if (mine) return mine;
-    if (options?.fresh) { const now = await read(id); seen.set(id, now); return now; }
-    const { value, kept } = await readOr(pageKey(id), () => read(id));
+    if (options?.fresh) { const now = await readPage(id); seen.set(id, now); return now; }
+    const { value, kept } = await readOr(pageKey(id), () => readPage(id));
     seen.set(id, value);
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
@@ -105,7 +104,7 @@ const records: VaultClient = {
   addTags: async (id, tags) => { await patch(id, { tags: { add: tags }, force: true }); },
   removeTags: async (id, tags) => { await directVaultClient.changeTags!(id, { add: [], remove: tags }); },
   changeTags: async (id, { add, remove }) => {
-    const types = new Set((await vault<Rec>("GET", `${at(id)}?include_body=false`)).types ?? []);
+    const types = new Set((await about<Rec>(id, "GET", "?include_body=false")).types ?? []);
     await patch(id, { tags: { add, remove: remove.filter((t) => !types.has(t)) }, types: { remove: remove.filter((t) => types.has(t)) }, force: true });
   },
 

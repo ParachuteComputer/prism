@@ -225,10 +225,44 @@ test("held to some types: words about a page the vault still shows me go out, th
   await waits(ana, { ...gone, id: `${gone.id.slice(0, -1)}_`, path: "Held/Later", body: "" }, "Later refused.\n", "k3", "");
   await again.getByRole("button", { name: "Discard" }).click(); await expect(ana.page.getByRole("alertdialog")).toContainText("Discard 1 change?"); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
   await until("gone", async () => !(await onDevice(ana.page)).includes("Rowan")); expect(await onDevice(ana.page)).toContain("Later refused.");
-  await again.getByRole("button", { name: "Discard" }).click(); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click(); await expect(again).toHaveCount(0);
+  // Another tab discards it while I am asked: gone is gone, and nothing says it was kept.
+  await again.getByRole("button", { name: "Discard" }).click(); await expect(ana.page.getByRole("alertdialog")).toBeVisible();
+  await ana.page.evaluate((at) => localStorage.setItem(at, '{"waiting":[],"reviews":[]}'), `prism-direct:saves:direct:${stack.hub}:garden:${ana.id}`);
+  await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click(); await expect(again).toHaveCount(0);
+  await sleep(1500); await expect(ana.page.getByText("not discarded")).toHaveCount(0);
   expect((await api.stored(gone.id)).body).toBe("Rowan.\n"); expect(ana.errors).toEqual([]);
   await ana.context.close();
 });
+
+test("one page the vault never answers for holds up nothing else: my other words go out, from now and from before", async ({ browser }) => {
+  const [now, stuck, then] = [await api.make("Stall/Now", "Now.\n"), await api.make("Stall/Stuck", "Stuck.\n"), await api.make("Stall/Then", "Then.\n")], ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`); // no app here that could send them before the vault falls silent
+  await waits(ana, stuck, "Stuck. More.\n", "k1", ""); await waits(ana, then, "Then. More.\n", "k2", ""); await waits(ana, now, "Now. More.\n", "k3", GRANT);
+  await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
+  await ana.context.route(`**/api/records/${stuck.id}**`, () => undefined); // never answered
+  await ana.reopen();
+  await until("sent", async () => (await api.stored(now.id)).body === "Now. More.\n", 15_000);
+  await until("those from before too", async () => (await api.stored(then.id)).body === "Then. More.\n", 15_000);
+  await expect(ana.page.getByTestId("other-access")).toContainText("1 unsent change");
+  expect((await api.stored(stuck.id)).body).toBe("Stuck.\n"); expect(await onDevice(ana.page)).toContain("Stuck. More.");
+  await ana.context.close();
+});
+
+for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404]] as const) {
+  test(`a page the vault refuses (${status}) when it is ${how} is not kept for reading either`, async ({ browser }) => {
+    const rec = await api.make(`Refused/${how} ${status}`, "Whitebeam.\n"), ana = await person(browser, stack, site, stack.people[0]);
+    await readable(ana, rec.id, "Whitebeam."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+    expect(await copies(ana.page, "Whitebeam.")).toHaveLength(1);
+    await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status, headers: { "access-control-allow-origin": "*" }, json: {} }));
+    const said = await ana.page.evaluate(([id, saving, rev]) => {
+      const c = (window as never as { prismClient: { getNote(id: string, o: object): Promise<unknown>; updateNote(id: string, p: object): Promise<unknown> } }).prismClient;
+      return (saving ? c.updateNote(id!, { metadata: { icon: "x" }, ifUpdatedAt: rev }) : c.getNote(id!, { fresh: true })).then(() => 200, (e: { status?: number }) => e.status);
+    }, [rec.id, how === "saved" ? "yes" : "", rec.updatedAt] as const);
+    expect(said).toBe(status);
+    expect(await copies(ana.page, "Whitebeam.")).toEqual([]);
+    await ana.context.close();
+  });
+}
 
 test("only reading from now on: my unsent words are shown to me, with the reason", async ({ browser }) => {
   const rec = await api.make("Held/Read", "Read.\n"), ana = await person(browser, stack, site, stack.people[0]);
@@ -309,6 +343,19 @@ test("history says who: You, an agent by its name, Someone else, Another app; ne
   expect(said[4]).not.toMatch(/You|Someone|Another/); // who made the page is not in its history
   expect(await panel.innerText()).not.toMatch(/key:|[0-9a-f]{8}-|garden-agent/);
   await ana.context.close(); await ben.context.close();
+});
+
+test("history: an app that calls itself Prism is not taken for me; what I wrote before connecting again still is", async ({ browser }) => {
+  const rec = await api.make("Who/Posing", "Start.\n"), ana = await person(browser, stack, site, stack.people[0]), token = await namedApp(ana, stack, site, "Prism");
+  await ana.open(rec.id); await ana.type("Start.", " ana"); await until("saved", async () => (await api.stored(rec.id)).body === "Start. ana\n");
+  await signOut(ana.page); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); await connect(ana.page, stack, site, stack.people[0]); // a new key, the same person here
+  const now = await api.stored(rec.id);
+  expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: "Start. ana posing\n", if_updated_at: now.updatedAt }) })).status).toBe(200);
+  await ana.open(rec.id);
+  await ana.page.getByRole("button", { name: "Page actions", exact: true }).click(); await ana.page.getByRole("menuitem", { name: /version history/i }).click();
+  const rows = ana.page.locator(".prism-context-history .prism-context-history-row"); await expect(rows).toHaveCount(3);
+  const said = await rows.allInnerTexts(); expect(said[0]).toContain("Prism · "); expect(said[1]).toContain("You · ");
+  await ana.context.close();
 });
 
 test("history where the vault doesn't say who (access to some types only): nobody is claimed", async ({ browser }) => {

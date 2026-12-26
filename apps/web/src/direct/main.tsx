@@ -62,7 +62,7 @@ async function start() {
   const me = session();
   startOffline();
   if (!me) { root.render(<SignIn problem={problem} />); return; }
-  const send = () => void gather().then(flush);
+  const send = () => { void gather(); void flush(); };
   send(); // brought together before the first page is drawn; and not left waiting for the live socket, which a network may block
   initializeSettings();
   useAgentChatStore.getState().bindScope(scope());

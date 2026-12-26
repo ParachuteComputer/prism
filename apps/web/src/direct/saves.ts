@@ -6,8 +6,8 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { personOf, readsAll, scope, vault } from "./hub";
-import { keepPage } from "./offline";
+import { personOf, readsAll, scope } from "./hub";
+import { about, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -35,7 +35,6 @@ function keep(at: string, change: (k: Kept) => Kept): void { localStorage.setIte
 /** The kinds Prism opens in its Markdown page editor (Registry.ts). A canvas or a sheet is never merged by paragraph. */
 const isText = (note: Note) => ["document", "note", "briefing", "project", "task", "bioregion-entity"].includes(inferContentType(note));
 export const mergeOf = (r: Review): Merge => (r.merges ? merge3(r.mine, r.base, r.theirs) : { clean: false, parts: [{ mine: r.mine, base: r.base, theirs: r.theirs }] });
-const read = async (id: string) => toNote(await vault<Rec>("GET", `/records/${encodeURIComponent(id)}`));
 
 /** Send one text. Returns the page as stored; `_merged` when it holds somebody else's edit too. */
 async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boolean }> {
@@ -45,7 +44,7 @@ async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boole
   for (let tries = 0; tries < 5; tries++) {
     if (place() !== at) throw new VaultRequestError(401, "Signed out.");
     try {
-      const note = toNote(await vault<Rec>("PATCH", `/records/${encodeURIComponent(w.note.id)}`, { body: text, if_updated_at: rev }));
+      const note = toNote(await about<Rec>(w.note.id, "PATCH", "", { body: text, if_updated_at: rev }));
       settled();
       return text === w.mine ? note : { ...note, _merged: true };
     } catch (error) {
@@ -116,13 +115,13 @@ let refused = { as: "", ids: new Set<string>() };
 const nameOf = (from: string, w: { key: string; mine: string }) => JSON.stringify([from, w.key, w.mine]);
 /** Those that can be let go, each by its place, key and text. */
 export const discardable = (): string[] => elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return refused.as === scope() ? [...waiting, ...reviews].filter((w) => refused.ids.has(w.note.id)).map((w) => nameOf(p.scope, w)) : []; });
-/** Asked once more first: the vault may let me read them by now, and then they are sent. Only what the person agreed to goes. How many went. */
+/** Asked once more first: the vault may let me read them by now, and then they are sent. Only what the person agreed to goes. How many of those stayed. */
 export async function dropOtherAccess(agreed: string[]): Promise<number> {
   await gather();
   const go = new Set(discardable().filter((n) => agreed.includes(n)));
   for (const p of go.size ? elsewhere() : []) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !go.has(nameOf(p.scope, w))), reviews: k.reviews.filter((r) => !go.has(nameOf(p.scope, r))) }));
-  void flush();
-  return go.size;
+  const here = elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => nameOf(p.scope, w)); });
+  return new Set(agreed.filter((n) => here.includes(n))).size;
 }
 /** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
 function join(from: string, may: (id: string) => boolean): void {
@@ -133,20 +132,21 @@ function join(from: string, may: (id: string) => boolean): void {
   const left = <T extends { key: string; mine: string; note: Note }>(all: T[], gone: T[]) => all.filter((a) => !(may(a.note.id) && gone.some((g) => g.key === a.key && g.mine === a.mine)));
   keep(from, (k) => ({ waiting: left(k.waiting, more.waiting), reviews: left(k.reviews, more.reviews) }));
 }
-/** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read each. */
+/** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read
+ *  each. Every page for itself, and sent as soon as it is mine: one that gets no answer holds up nothing else. */
 export async function gather(): Promise<void> {
-  const me = scope(), all = readsAll(), no = new Set<string>();
-  for (const p of elsewhere()) {
-    const from = SAVES + p.scope;
-    if (all) { join(from, () => true); continue; }
-    const { waiting, reviews } = onDisk(from);
-    for (const id of new Set([...waiting, ...reviews].map((w) => w.note.id))) {
-      const mayRead = await read(id).then(() => true, (e) => { if (e instanceof VaultRequestError && [403, 404, 410].includes(e.status)) no.add(id); return false; });
-      if (scope() !== me) return;
-      if (mayRead) join(from, (x) => x === id);
-    }
-  }
-  refused = { as: me, ids: no }; listeners.forEach((fn) => fn());
+  const me = scope();
+  if (readsAll()) for (const p of elsewhere()) join(SAVES + p.scope, () => true);
+  else await Promise.all([...new Set(elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => w.note.id); }))].map(async (id) => {
+    const late = new Promise<null>((r) => setTimeout(() => r(null), 20_000)); // no answer
+    const may = await Promise.race([read(id).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)), late]);
+    if (scope() !== me) return;
+    if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === id); void flush(); }
+    const ids = new Set(refused.as === me ? refused.ids : []);
+    if (may === false) ids.add(id); else ids.delete(id);
+    refused = { as: me, ids }; listeners.forEach((fn) => fn());
+  }));
+  listeners.forEach((fn) => fn()); // nothing left to ask about is news too
 }
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;

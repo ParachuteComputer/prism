@@ -9,11 +9,17 @@ import { clearReadCache } from "../offline/readCache";
 interface Session { hub: string; vault: string; clientId: string; access: string; refresh: string; expires: number; user: string; ended?: boolean }
 interface Attempt { hub: string; vault: string; clientId: string; verifier: string; state: string; hash: string }
 
-const SESSION = "prism-direct:session", ATTEMPT = "prism-direct:sign-in", LAST = "prism-direct:last";
+const SESSION = "prism-direct:session", MINE = "prism-direct:keys", ATTEMPT = "prism-direct:sign-in", LAST = "prism-direct:last";
 const get = <T,>(store: Storage, key: string): T | null => { try { return JSON.parse(store.getItem(key) ?? "null") as T | null; } catch { return null; } };
 export const session = () => get<Session>(localStorage, SESSION);
 /** Where this device connected last: filled in for the next time. */
 export const lastPlace = () => get<{ hub: string; vault: string }>(localStorage, LAST);
+/** The names this app had at hubs, on this device: each sign-in makes a new one. No secret, and no other app can take one. */
+export const ownKey = (clientId: string) => { const s = session(); return !!s && (clientId === s.clientId || (get<string[]>(localStorage, MINE) ?? []).includes(`${s.hub} ${clientId}`)); };
+function remember(s: Session): void {
+  const all = get<string[]>(localStorage, MINE) ?? [], it = `${s.hub} ${s.clientId}`;
+  try { if (!all.includes(it)) localStorage.setItem(MINE, JSON.stringify([...all, it].slice(-100))); } catch { /* full: older versions then name the app */ }
+}
 /** The hub as a person reads it: its name, without the scheme. */
 export const hubName = (hub: string) => { try { return new URL(hub).host; } catch { return hub; } };
 
@@ -106,6 +112,7 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   if (!renewing) await clearReadCache(); // access given anew: nothing kept under what was given before is shown again
   localStorage.setItem(SESSION, JSON.stringify(next));
   if (renewing && scope() !== before) { void clearReadCache(); window.dispatchEvent(new Event("storage")); } // renewed with other access than this page was read with: say so
+  remember(next);
   localStorage.setItem(LAST, JSON.stringify({ hub: next.hub, vault: next.vault }));
   return next;
 }

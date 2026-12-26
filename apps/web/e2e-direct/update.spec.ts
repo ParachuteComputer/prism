@@ -109,6 +109,21 @@ test("a new version that answers after the page went on without it doesn’t tak
   } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("storage that fails while a new version takes over: it still notes that it ran", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(moving.origin); await controlled(page);
+    await page.evaluate(() => caches.open("prism-direct-stuck").then(() => undefined)); // an older one that can't be deleted
+    newVersion(dir, "failing"); const at = join(dir, "direct-sw.js"); writeFileSync(at, `CacheStorage.prototype.delete = () => Promise.reject(new Error("storage"));\n${readFileSync(at, "utf8")}`);
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
+    await until("waiting", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting)));
+    await page.reload(); await until("the new version", async () => (await version(page).catch(() => "")) === "failing");
+    const mine = `prism-direct-${createHash("sha256").update("failing").digest("hex").slice(0, 16)}`;
+    await until("noted", () => page.evaluate(async (want) => (await (await (await caches.open("prism-direct")).match("/version-that-ran"))?.text()) === want, mine));
+  } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a host that sends /direct.html on to /direct: installable, and it opens with no network at any of its addresses", async ({ browser }) => {
   const pretty = await serveSite(BUILT, { pretty: true }), context = await browser.newContext(), page = await context.newPage();
   try {
