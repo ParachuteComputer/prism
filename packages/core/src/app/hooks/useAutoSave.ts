@@ -180,7 +180,7 @@ export function useAutoSave(
   applyRef.current = options?.apply;
   /** Parked for conflict review (as opposed to simply failed). */
   const parkedRef = useRef(false);
-  /** The last save was kept for review, but the editor was typed on while it was under way: those words are in no save yet. */
+  /** The last save was kept on the device (a clash, or no access any more), but the editor was typed on while it was under way: those words are in no save yet. */
   const behindRef = useRef(false);
   /** A save failed, or the draft was parked for review: remote content must not replace what is on screen. */
   const heldRef = useRef(false);
@@ -249,10 +249,12 @@ export function useAutoSave(
         // Failed writes must not become the baseline for later saves.
         pendingRef.current = true;
         heldRef.current = true;
+        // What a draft keeps is what was SENT. Typed on since? That is still only in the editor.
+        const stillTyped = () => { pendingRef.current = behindRef.current = getContent() !== content; };
         if (sourceScope && client.preserveDraft && isAccessUnavailable(error)) {
           try {
             await client.preserveDraft(noteId, content, sourceScope);
-            pendingRef.current = false;
+            stillTyped();
             setSaveError("Your draft is saved on this device for review in the original workspace. It has not been sent.");
           } catch {
             setSaveError("Your draft could not be saved on this device. Keep this page open and copy your changes before leaving.");
@@ -263,8 +265,7 @@ export function useAutoSave(
           // instead (saved on this device; "Needs review" in the header).
           try {
             await client.preserveDraft(noteId, content, sourceScope, "conflict");
-            // What is kept is what was SENT. Typed on since? That is still only in the editor.
-            pendingRef.current = behindRef.current = getContent() !== content;
+            stillTyped();
             parkedRef.current = true;
             lastContentRef.current = content;
             setSaveError("This page changed somewhere else. Your version is saved on this device — open “Needs review” to compare before applying it.");

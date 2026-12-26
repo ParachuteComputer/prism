@@ -139,6 +139,32 @@ test("a denied save retains a recoverable draft without reporting a remote save"
   expect((await drafts(page))[0].state).toBe("blocked");
 });
 
+for (const closed of [false, true]) {
+  test(`words typed during a slow save that is refused are in the kept draft too${closed ? ", also when the page is closed meanwhile" : ""}`, async ({ page }) => {
+    await page.goto(path);
+    await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
+    const editor = page.locator(".tiptap[contenteditable=true]");
+    await expect(editor).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any, real = window.fetch; w.prismFixtureControls.rejectWrite = true; w.sends = 0;
+      const held = new Promise<void>((ok) => { w.release = ok; });
+      window.fetch = async (input, init) => { if (init?.method === "PATCH" && String(input).includes("field-notes")) { w.sends++; await held; } return real(input, init); };
+    });
+    await page.clock.install(); await page.clock.pauseAt(new Date(Date.now() + 5_000)); // ahead of now: the page clock runs while the call travels
+    await editor.press("ControlOrMeta+End");
+    await editor.pressSequentially(" FIRST_WORDS");
+    await editor.press("ControlOrMeta+s");
+    await expect.poll(() => page.evaluate(() => (window as any).sends)).toBe(1);
+    await editor.pressSequentially(" LATER_WORDS");
+    if (closed) await page.evaluate(() => (window as any).prismFixtureUI.getState().closeAllTabs());
+    else await page.clock.runFor(3_000); // autosave's own turn comes, and waits for the slow save
+    await page.evaluate(() => (window as any).release());
+    await expect.poll(async () => JSON.parse((await drafts(page)).at(-1)?.body ?? "{}").content ?? "").toContain("FIRST_WORDS LATER_WORDS");
+    // The refused text waits for review, and the newer one behind it: neither is sent.
+    expect((await drafts(page)).map((d) => d.state)).toEqual(["blocked", "queued"]);
+    expect(await page.evaluate(() => (window as any).sends)).toBe(1);
+  });
+}
 
 test("a local draft-storage failure keeps the editor's text and never claims it was preserved", async ({ page }) => {
   await page.goto(path);
