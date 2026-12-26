@@ -479,9 +479,9 @@ test("an older answer too large to store takes nothing newer away; a page read, 
   await written(ana.page); await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id, { fresh: true }), rec.id);
   let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
   await ana.context.route(`**/api/records/${rec.id}`, async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch(), json = { ...(await answer.json() as object), body: "x".repeat(4.3e6) }; held++; await landing; await r.fulfill({ response: answer, json }); });
-  const came = ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then(() => 0), rec.id); await until("asked", () => held > 0);
+  const came = ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content), rec.id); await until("asked", () => held > 0);
   await ana.page.evaluate(([id, rev]) => (window as never as Writing).prismClient.updateNote(id!, { content: "New.\n", baseContent: "Old.\n", ifUpdatedAt: rev }), [rec.id, (await api.stored(rec.id)).updatedAt]);
-  land(); await came; await written(ana.page);
+  land(); expect(await came).toBe("New.\n"); await written(ana.page);
   expect((await copies(ana.page, "New.")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
 
   await ana.page.evaluate(() => { const later: (() => void)[] = []; Object.assign(window, { idleNow: () => later.splice(0).forEach((f) => f()) }); window.requestIdleCallback = (f) => later.push(f as () => void); });
