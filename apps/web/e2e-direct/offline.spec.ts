@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { createServer, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect as playwright, test, type Page, type Route } from "@playwright/test";
@@ -371,10 +371,12 @@ for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved
 /** Every kept answer waits for an idle moment: come after those, and after what they write. */
 const written = (page: Page) => page.evaluate(async () => {
   for (let i = 0; i < 5; i++) {
-    await new Promise<void>((r) => requestIdleCallback(() => r()));
+    await new Promise<void>((r) => { if ("requestIdleCallback" in window) requestIdleCallback(() => r()); else setTimeout(r, 60); }); // Safari has none: the app waits 50 ms there
     await new Promise<void>((done) => { const o = indexedDB.open("prism-read-cache"); o.onsuccess = () => { const t = o.result.transaction(["bodies", "index"], "readwrite"); t.objectStore("index").count(); t.oncomplete = () => { o.result.close(); done(); }; }; });
   }
 });
+/** WebKit asks a server that stands in for the vault first, whether it may ask (CORS). */
+const mayAsk = (q: IncomingMessage, s: ServerResponse) => q.method === "OPTIONS" && !!s.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type" }).end();
 type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): Promise<unknown>; listNotes(f: object): Promise<unknown>; getVaultInfo(): Promise<unknown> };
 /** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
 async function onTheWay(ana: Someone, id: string) {
@@ -401,7 +403,7 @@ test("an answer that lands after access ended is kept nowhere, and nothing more 
 test("an answer from before a sign-out is not kept, though the same person is connected again when it lands", async ({ browser }) => {
   const rec = await api.make("Late/Again", "Quince.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.page.waitForTimeout(1000); const { land, came } = await onTheWay(ana, rec.id), first = ana.page;
-  const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await connect(other, stack, site, stack.people[0]);
+  const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await expect(other.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); await connect(other, stack, site, stack.people[0]);
   land(); await came; await written(ana.page);
   expect((await copies(first, "Quince.")).filter((k) => k.includes("/notes/"))).toEqual([]);
   expect((await copies(first, rec.id)).some((k) => k.endsWith("|/tree"))).toBe(true); // the list is asked for anew, and that one is kept
@@ -517,7 +519,7 @@ test("a page that is gone when a file is put on it is not kept", async ({ browse
 
 test("a file that stops halfway ends with an error after a minute, and does not load for ever", async ({ browser }) => {
   const rec = await api.make("Half/Picture", "Half:\n\n![half](/api/storage/2026-01-01/half.png)\n"), ana = await person(browser, stack, site, stack.people[0]);
-  let begun = false; const half = createServer((_, s) => { s.writeHead(200, { "content-type": "image/png", "access-control-allow-origin": "*" }); s.write("half"); begun = true; });
+  let begun = false; const half = createServer((q, s) => { if (mayAsk(q, s)) return; s.writeHead(200, { "content-type": "image/png", "access-control-allow-origin": "*" }); s.write("half"); begun = true; });
   await new Promise<void>((r) => half.listen(0, "127.0.0.1", r));
   await ana.context.addInitScript(() => { const whole = Response.prototype.arrayBuffer; Object.assign(window, { files: [] }); Response.prototype.arrayBuffer = function () { const p = whole.call(this); p.then(() => (window as never as { files: string[] }).files.push("whole"), () => (window as never as { files: string[] }).files.push("error")); return p; }; });
   await ana.context.route("**/vault/garden/api/storage/**", (r) => r.continue({ url: `http://127.0.0.1:${(half.address() as AddressInfo).port}/` }));
@@ -530,7 +532,7 @@ test("a file that stops halfway ends with an error after a minute, and does not 
 
 test("a slow line is not a silent one: an answer that keeps coming is waited for", async ({ browser }) => {
   const rec = await api.make("Slow", "Yarrow.\n"), ana = await person(browser, stack, site, stack.people[0]), body = JSON.stringify(await api.stored(rec.id));
-  let line: ServerResponse | undefined; const slow = createServer((_, s) => { s.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }); s.write(" "); line = s; });
+  let line: ServerResponse | undefined; const slow = createServer((q, s) => { if (mayAsk(q, s)) return; s.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }); s.write(" "); line = s; });
   await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
   await ana.context.clock.install(); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
   await ana.context.route(`**/api/records/${rec.id}`, (r) => r.continue({ url: `http://127.0.0.1:${(slow.address() as AddressInfo).port}/` }));
