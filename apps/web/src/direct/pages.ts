@@ -36,7 +36,7 @@ function refusal(e: unknown): unknown {
   if (e.status === 404) return new PagesRequestError(404, "not_found", "This page was deleted.");
   if (e.status === 401 || e.status === 403) return new PagesRequestError(e.status, "forbidden", "You don’t have permission to change this page.");
   if (e.status === 413) return new PagesRequestError(413, "too_large", "These pages are too much for one request to the vault.");
-  return new PagesRequestError(e.status, "vault", noAnswer(e) ? "The vault gave no clear answer. Look at the page before you try again." : "The vault did not take this change.");
+  return new PagesRequestError(e.status, "vault", noAnswer(e) ? "The vault gave no clear answer. It may have been done: look in the page list before you try again." : "The vault did not take this change.");
 }
 const words = async <T,>(work: Promise<T>): Promise<T> => { try { return await work; } catch (e) { throw refusal(e); } };
 
@@ -111,7 +111,7 @@ export function pagesOver(client: Host): Pages {
       const r = await about<Rec & { lastUpdatedBy?: string; lastUpdatedVia?: string }>(id, "GET", "?include_body=false");
       return { comments: [], shares: [], sharesVisible: false, lastEditor: writer({ actor: r.lastUpdatedBy, via: r.lastUpdatedVia }, await writers([r.lastUpdatedVia])), createdAt: r.createdAt, updatedAt: r.updatedAt ?? null };
     },
-    getNoteVersion: async (id, ix) => version(await vault<Row>("GET", `${at(id)}/versions/${ix}`)),
+    getNoteVersion: async (id, ix) => version(await about<Row>(id, "GET", `/versions/${ix}`)),
     restoreNoteVersion: async (id, ix, ifUpdatedAt) => {
       try { return toNote(await vault<Rec>("POST", `${at(id)}/restore`, { version_ix: ix, if_updated_at: ifUpdatedAt })); }
       catch (e) { throw e instanceof VaultRequestError && e.status === 409 ? new HistoryConflictError() : e; }

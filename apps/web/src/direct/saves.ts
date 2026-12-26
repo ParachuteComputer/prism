@@ -6,7 +6,7 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { personOf, readsAll, scope } from "./hub";
+import { personOf, readsAll, scope, session } from "./hub";
 import { about, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
@@ -150,8 +150,8 @@ async function askAbout(pages: string[]): Promise<void> {
   const me = scope(), left = [...new Set(pages)]; let silent = false;
   await Promise.all([0, 1, 2].map(async () => {
     for (let id = left.shift(); id !== undefined; id = left.shift()) {
-      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : e instanceof VaultRequestError && e.status === 401 ? undefined : null)); // null: no answer
-      if (scope() !== me || may === undefined) return; // signed out by the hub: signing in again asks
+      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)); // null: no answer, or a key that wasn't good: not a no
+      if (scope() !== me) return;
       silent ||= may === null;
       if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === page); void flush(); }
       const ids = new Set(refused.as === me ? refused.ids : []);
@@ -159,7 +159,7 @@ async function askAbout(pages: string[]): Promise<void> {
       refused = { as: me, ids }; listeners.forEach((fn) => fn());
     }
   }));
-  if (silent && navigator.onLine) later();
+  if (silent && navigator.onLine && !session()?.ended) later(); // ended by the hub: signing in again asks
   listeners.forEach((fn) => fn()); // nothing left to ask about is news too
 }
 
@@ -190,7 +190,7 @@ export function flush(): Promise<void> {
           continue;
         }
       }
-      waits = 0;
+      waits = 0; if (again) { clearTimeout(again); again = undefined; later(); } // it takes things again: what still waits is due soon
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));

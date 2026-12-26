@@ -281,6 +281,36 @@ test("a vault busy for a moment is asked again in seconds, however many pages my
   await ana.context.close();
 });
 
+test("access that ends while I discard: the vault did not say no again, so the words stay", async ({ browser }) => {
+  const rec = await api.make("Held/Ending", "Alder.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`); await waits(ana, rec, "Alder. More.\n", "k1", "");
+  await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
+  await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: {} }));
+  await ana.reopen(); await ana.page.getByTestId("other-access").getByRole("button", { name: "Discard" }).click();
+  const sure = ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }); await expect(sure).toBeVisible();
+  await ana.context.route("**/oauth/token", (r) => r.fulfill({ status: 400, headers: { "access-control-allow-origin": "*" }, json: { error: "invalid_grant" } }));
+  await ana.page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), expires: 0 })), KEY);
+  await sure.click(); await expect(ana.page.getByText("1 change was not discarded")).toBeVisible();
+  expect(await onDevice(ana.page)).toContain("Alder. More.");
+  await ana.context.close();
+});
+
+test("after a long outage the next small fault is waited out in seconds again", async ({ browser }) => {
+  const [one, two] = [await api.make("Outage/One", "One.\n"), await api.make("Outage/Two", "Two.\n")], ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`); await waits(ana, one, "One. More.\n", "k1", "");
+  let down = true, tries = 0;
+  await ana.context.route("**/api/records/**", (r) => { if (!down || r.request().method() !== "PATCH") return r.fallback(); tries++; return r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, json: {} }); });
+  await ana.context.clock.install(); await ana.reopen(); await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send");
+  for (let n = 1; n < 10; n++) { await until("tried", () => tries >= n); await sleep(200); await ana.page.clock.fastForward(301_000); }
+  await until("tried", () => tries >= 10); await sleep(200); down = false; await ana.page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await until("sent", async () => (await api.stored(one.id)).body === "One. More.\n"); await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
+  down = true;
+  await ana.page.evaluate(async (id) => { const c = (window as never as { prismClient: { getNote(id: string): Promise<{ updatedAt: string }>; updateNote(id: string, p: object): Promise<unknown> } }).prismClient; await c.updateNote(id, { content: "Two. More.\n", ifUpdatedAt: (await c.getNote(id)).updatedAt }); }, two.id);
+  await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send"); down = false; await ana.page.clock.fastForward(10_000);
+  await until("sent too", async () => (await api.stored(two.id)).body === "Two. More.\n");
+  await ana.context.close();
+});
+
 test("a hub that never answers a renewal: after a minute the page is shown from this device", async ({ browser }) => {
   const rec = await api.make("Hang/Hub", "Sorrel.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await readable(ana, rec.id, "Sorrel.");
@@ -293,14 +323,14 @@ test("a hub that never answers a renewal: after a minute the page is shown from 
   await ana.context.close();
 });
 
-test("deleting for good with no answer: it says to look, not that it was refused", async ({ browser }) => {
+test("deleting for good with no answer: it says it may have been done", async ({ browser }) => {
   const rec = await api.make("Hang/Trash", "Trash.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.context.clock.install(); await ana.reopen();
   await ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id), rec.id);
   let silent = 0; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
   const said = ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
   await until("asked", () => silent === 1); await ana.page.clock.fastForward(61_000);
-  expect(await said).toContain("Look at the page before you try again");
+  expect(await said).toContain("It may have been done");
   await ana.context.close();
 });
 
@@ -319,15 +349,15 @@ test("a save the vault never answers: after a minute the others go out, and it i
   await ana.context.close();
 });
 
-for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404], ["asked for its history", 403]] as const) {
+for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404], ["asked for its history", 403], ["asked for an old version", 403]] as const) {
   test(`a page the vault refuses (${status}) when it is ${how} is not kept for reading either`, async ({ browser }) => {
     const rec = await api.make(`Refused/${how} ${status}`, "Whitebeam.\n"), ana = await person(browser, stack, site, stack.people[0]);
     await readable(ana, rec.id, "Whitebeam."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
     expect(await copies(ana.page, "Whitebeam.")).toHaveLength(1);
     await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status, headers: { "access-control-allow-origin": "*" }, json: {} }));
     const said = await ana.page.evaluate(([id, how, rev]) => {
-      const c = (window as never as { prismClient: { getNote(id: string, o: object): Promise<unknown>; updateNote(id: string, p: object): Promise<unknown>; listNoteVersions(id: string): Promise<unknown> } }).prismClient;
-      return (how === "saved" ? c.updateNote(id, { metadata: { icon: "x" }, ifUpdatedAt: rev }) : how === "read afresh" ? c.getNote(id, { fresh: true }) : c.listNoteVersions(id)).then(() => 200, (e: { status?: number }) => e.status);
+      const c = (window as never as { prismClient: { getNote(id: string, o: object): Promise<unknown>; updateNote(id: string, p: object): Promise<unknown>; listNoteVersions(id: string): Promise<unknown>; getNoteVersion(id: string, ix: number): Promise<unknown> } }).prismClient;
+      return (how === "saved" ? c.updateNote(id, { metadata: { icon: "x" }, ifUpdatedAt: rev }) : how === "read afresh" ? c.getNote(id, { fresh: true }) : how === "asked for its history" ? c.listNoteVersions(id) : c.getNoteVersion(id, 0)).then(() => 200, (e: { status?: number }) => e.status);
     }, [rec.id, how, rec.updatedAt] as const);
     expect(said).toBe(status);
     expect(await copies(ana.page, "Whitebeam.")).toEqual([]);

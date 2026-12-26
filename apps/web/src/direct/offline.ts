@@ -44,8 +44,8 @@ export async function about<T>(id: string, method: "GET" | "PATCH" | "DELETE", q
   const minute = new Promise<never>((_, no) => { late = setTimeout(() => { no(new VaultRequestError(LATE, "The vault did not answer.")); over.abort(); }, 60_000 + (JSON.stringify(body)?.length ?? 0) / 10); });
   try { return await Promise.race([vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body, over.signal), minute]); }
   catch (e) {
-    // A save refused with 403 says nothing about reading.
-    if (e instanceof VaultRequestError && (method === "GET" ? GONE : GONE.slice(1)).includes(e.status)) await forgetPage(at, id);
+    // A save refused with 403 says nothing about reading, and a version that isn't there nothing about its page.
+    if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
     throw e;
   } finally { clearTimeout(late); }
 }
