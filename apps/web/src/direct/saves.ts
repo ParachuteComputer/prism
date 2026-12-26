@@ -111,7 +111,13 @@ export function parkedHere(): Array<{ scope: string; count: number }> {
 const elsewhere = () => { const me = scope(); return me ? parkedHere().filter((p) => p.scope !== me && personOf(p.scope) === personOf(me)) : []; };
 /** They hold page text, so while I may not read those pages they are counted, not shown. */
 export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0);
-export const dropOtherAccess = () => { for (const p of elsewhere()) keep(SAVES + p.scope, () => EMPTY); };
+/** The pages of theirs the vault said I may not read. No answer, or none yet, is not a no. */
+let refused = { as: "", ids: new Set<string>() };
+export const canDiscard = () => refused.ids.size > 0 && refused.as === scope();
+export function dropOtherAccess(): void {
+  const stays = <T extends { note: Note }>(all: T[]) => all.filter((w) => !refused.ids.has(w.note.id));
+  if (canDiscard()) for (const p of elsewhere()) keep(SAVES + p.scope, (k) => ({ waiting: stays(k.waiting), reviews: stays(k.reviews) }));
+}
 /** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
 function join(from: string, may: (id: string) => boolean): void {
   const more = onDisk(from), mine = place();
@@ -123,17 +129,18 @@ function join(from: string, may: (id: string) => boolean): void {
 }
 /** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read each. */
 export async function gather(): Promise<void> {
-  const me = scope(), all = readsAll();
+  const me = scope(), all = readsAll(), no = new Set<string>();
   for (const p of elsewhere()) {
     const from = SAVES + p.scope;
     if (all) { join(from, () => true); continue; }
     const { waiting, reviews } = onDisk(from);
     for (const id of new Set([...waiting, ...reviews].map((w) => w.note.id))) {
-      const mayRead = await read(id).then(() => true, () => false);
+      const mayRead = await read(id).then(() => true, (e) => { if (e instanceof VaultRequestError && [403, 404, 410].includes(e.status)) no.add(id); return false; });
       if (scope() !== me) return;
       if (mayRead) join(from, (x) => x === id);
     }
   }
+  refused = { as: me, ids: no }; listeners.forEach((fn) => fn());
 }
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;

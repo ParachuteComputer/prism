@@ -3,7 +3,7 @@ import type { Choice } from "@prism/core/merge3";
 import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, askConfirm, flushAllPendingSaves, reportPendingWrites, showMessage, type AccountClient } from "@prism/core/shell";
 import { personOf, scope, session, signIn, signOut } from "./hub";
 import { hideUpdate, onUpdate, update } from "./update";
-import { REFUSED, decide, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
+import { REFUSED, canDiscard, decide, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
 const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
@@ -77,7 +77,7 @@ export function SavesPanel({ me }: { me: Me }) {
   const ended = useSyncExternalStore(subscribe, () => !!session()?.ended);
   // Another tab signed out, or in as somebody else: this one still shows the first person's pages.
   const now = useSyncExternalStore(subscribe, scope), moved = now !== me.scope;
-  const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), newer = useSyncExternalStore(onUpdate, update);
+  const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), discardable = useSyncExternalStore(subscribe, canDiscard), newer = useSyncExternalStore(onUpdate, update);
   const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button>;
   const bar = useRef<HTMLDivElement>(null);
   // On a phone the bar stands over the page's foot: the page then ends that much higher (direct.css).
@@ -97,7 +97,7 @@ export function SavesPanel({ me }: { me: Me }) {
         {!online && <b>Offline</b>}
         {moved ? <span role="alert" data-testid="moved"><b>{!now ? "You signed out in another tab." : personOf(now) === personOf(me.scope) ? `Your access to ${me.vault} changed.` : "Another tab connected as somebody else."}</b> <button type="button" onClick={() => void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => showMessage("Your last words could not be kept. Copy them first."))}>Reload</button></span>
           : ended && <span role="alert" data-testid="ended"><b>Your access to {me.vault} ended.</b> New words wait on this device. {again}</span>}
-        {elsewhere > 0 && !moved && <span data-testid="other-access">{elsewhere === 1 ? "1 unsent change" : `${elsewhere} unsent changes`} from when you had other access {elsewhere === 1 ? "waits" : "wait"} on this device. {!ended && again} <button type="button" onClick={() => void askConfirm({ title: "Discard these changes?", body: "They were typed when you had other access. You can’t open their pages now, so they can’t be shown here. Discarded words can’t be brought back.", confirm: "Discard", danger: true }).then((yes) => { if (yes) dropOtherAccess(); })}>Discard</button></span>}
+        {elsewhere > 0 && !moved && <span data-testid="other-access">{elsewhere === 1 ? "1 unsent change" : `${elsewhere} unsent changes`} from when you had other access {elsewhere === 1 ? "waits" : "wait"} on this device. {!ended && again} {discardable && <button type="button" onClick={() => void askConfirm({ title: "Discard these changes?", body: "They were typed when you had other access. You can’t open their pages now, so they can’t be shown here. Discarded words can’t be brought back.", confirm: "Discard", danger: true }).then((yes) => { if (yes) dropOtherAccess(); })}>Discard</button>}</span>}
         {waiting.length > 0 && <b data-testid="waiting">{waiting.length} waiting to send</b>}
         {count > 0 && <button type="button" data-testid="needs-review" onClick={() => dialog.current?.showModal()}>Needs review ({count})</button>}
         {newer && <span role="status" data-testid="new-version">{newer === "ready" ? <>A new version is ready. <button type="button" onClick={() => void leave(() => location.reload())}>Update</button></> : "A new version starts when Prism’s other tabs are closed."} <button type="button" onClick={hideUpdate}>Later</button></span>}

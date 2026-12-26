@@ -61,7 +61,8 @@ const readable = async (who: Someone, id: string, text: string) => { await who.o
 
 test("opened with no network: the page read before is there, the list too, and an edit is sent once when back", async ({ browser }, info) => {
   const rec = await api.make("Cold/Bed", "Dig the long bed.\n"), ana = await person(browser, stack, site, stack.people[0], { width: 390, height: 844 });
-  const other = await api.make("Cold/Unread", "Never opened here.\n");
+  const other = await api.make("Cold/Unread", "Never opened here.\n"), taken: number[] = [];
+  ana.context.on("response", (r) => { if (r.request().method() === "PATCH") taken.push(r.status()); });
   await readable(ana, rec.id, "Dig the long bed.");
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.editor).toContainText("Dig the long bed.");
@@ -76,12 +77,11 @@ test("opened with no network: the page read before is there, the list too, and a
   expect((await api.stored(rec.id)).body).toBe("Dig the long bed.\n");
   await ana.reopen(other.id); // a page never read here is no empty page; and the edited one is not on screen when its words go out
   await expect(ana.page.locator("#workspace-document")).toBeVisible(); await expect(ana.editor).toHaveCount(0);
-  const before = ana.requests.length;
   await ana.offline(false);
   await until("sent", async () => (await api.stored(rec.id)).body === "Dig the long bed. Twice.\n");
   await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
   await sleep(3000);
-  expect(ana.requests.slice(before).filter((r) => r.startsWith("PATCH "))).toHaveLength(1);
+  expect(taken).toEqual([200]); // what the vault answered, not what was tried without a network
   // What was sent is what the next start without a network shows, although nobody read it from the vault again.
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.editor).toContainText("Dig the long bed. Twice.");
@@ -179,6 +179,7 @@ test("the same person with less access: pages and words from before are not show
     await expect(ana.page.getByTestId("other-access")).toContainText("1 unsent change from when you had other access waits on this device.");
     await sleep(1000);
     expect(await ana.page.locator("body").innerText()).not.toContain("Sloe");
+    await expect(ana.page.getByTestId("other-access").getByRole("button", { name: "Discard" })).toHaveCount(0); // the vault hasn't said no
     await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
   }
   await ana.page.evaluate(([k, v]) => localStorage.setItem(k!, v!), [key, whole] as const);
@@ -275,6 +276,7 @@ test("signing out while the hub never answers a renewal: the device is emptied a
 test("access that ends takes the kept pages with it, not the words", async ({ browser }) => {
   const secret = `Bullace ${randomBytes(6).toString("hex")}`, rec = await api.make("Secret/Ended", `${secret}\n`), ana = await person(browser, stack, site, stack.people[0]);
   await readable(ana, rec.id, secret);
+  await ana.page.evaluate((t) => localStorage.setItem(`prism:calendar-listing:x`, t), secret); // what else the app keeps for reading
   await ana.context.route("**/oauth/token", (r) => r.fulfill({ status: 400, headers: { "access-control-allow-origin": "*" }, contentType: "application/json", body: '{"error":"invalid_grant"}' }));
   await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), expires: 0 })); });
   await ana.type(secret, " kept"); await expect(ana.page.getByTestId("ended")).toBeVisible(); await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send");

@@ -25,18 +25,19 @@ const ours = async () => (await caches.keys()).filter((k) => k.startsWith(OURS))
 self.addEventListener("install", (e) => e.waitUntil((async () => {
   const before = await Promise.all((await ours()).map((k) => caches.open(k)));
   const kept = async (path) => { for (const c of before) { const hit = await c.match(path); if (hit) return hit; } return undefined; };
+  // Before anything is written: a host halfway through a deploy may still send the page of another build, which asks for files this one doesn't have.
+  const page = await get("/direct.html", true), text = await page.clone().text();
+  if (!entry.every((path) => text.includes(path))) throw new Error("direct.html is of another build");
   const cache = await caches.open(CACHE);
+  await cache.put("/direct.html", page);
   // All of them or none: a build with a file missing is not installed, and the one before stays.
-  await Promise.all(first.map(async (path) => cache.put(path, (named(path) && (await kept(path))) || (await get(path, !named(path))))));
-  // A host halfway through a deploy may still send the page before: that one asks for files this build doesn't have.
-  const page = await (await cache.match("/direct.html")).text();
-  if (!entry.every((path) => page.includes(path))) { await caches.delete(CACHE); throw new Error("direct.html is of another build"); }
+  await Promise.all(first.filter((path) => path !== "/direct.html").map(async (path) => cache.put(path, (named(path) && (await kept(path))) || (await get(path, !named(path))))));
 })()));
 
 /** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
-  // Not while a still newer one is filling its own: the last to start tidies up.
-  if (!self.registration.installing) for (const k of await ours()) if (k !== CACHE) await caches.delete(k);
+  // The version just before stays: a tab may have begun with it a moment ago, and ask for its files yet (`before`).
+  if (!self.registration.installing) for (const k of (await ours()).filter((k) => k !== CACHE).slice(0, -1)) await caches.delete(k);
   await self.clients.claim();
 })()));
 self.addEventListener("message", (e) => {
@@ -55,7 +56,13 @@ self.addEventListener("fetch", (e) => {
   const { method, mode, url } = e.request, { origin, pathname } = new URL(url);
   if (method !== "GET" || origin !== self.location.origin) return;
   if (mode === "navigate" ? pages.includes(pathname) : files.has(pathname)) e.respondWith(serve(mode === "navigate" ? "/direct.html" : pathname));
+  else if (named(pathname)) e.respondWith(before(e.request, pathname));
 });
+/** A file of another build: read, never stored. */
+async function before(request, path) {
+  for (const k of await ours()) { const hit = await (await caches.open(k)).match(path); if (hit) return hit; }
+  return fetch(request);
+}
 async function serve(path) {
   const cache = await caches.open(CACHE), hit = await cache.match(path);
   if (hit) return hit;

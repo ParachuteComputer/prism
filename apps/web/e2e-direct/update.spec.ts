@@ -41,12 +41,17 @@ test("a new version while somebody types: nothing is interrupted or lost, it say
     await until("the new version", async () => (await version(ana.page).catch(() => "")) === "second");
     await expect(ana.editor).toContainText("nine ten eleven"); await expect(ana.page.getByTestId("new-version")).toHaveCount(0);
     await until("saved", async () => (await api.stored(rec.id)).body === "Start. One two three four five six seven eight nine ten eleven\n");
-    expect(await ana.page.evaluate(() => caches.keys())).toHaveLength(1);
+    // The files of the version just before are still there for a tab that began with it, network or not; older ones go.
+    const old = /src="(\/assets\/[^"]+)"/.exec(readFileSync(join(BUILT, "direct.html"), "utf8"))![1]!, gone = "/assets/of-the-first.js";
+    expect(await ana.page.evaluate(() => caches.keys())).toHaveLength(2);
+    await ana.page.evaluate(async (p) => { const [first] = await caches.keys(); await (await caches.open(first!)).put(p, new Response("1", { headers: { "content-type": "text/javascript" } })); }, gone);
+    expect(await ana.page.evaluate(async (all) => Promise.all(all.map(async (p) => (await fetch(p)).status)), [old, gone])).toEqual([200, 200]);
     // And without pressing anything: close, open.
     newVersion(dir, "third"); await ana.page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
     await expect(ana.page.getByTestId("new-version")).toBeVisible();
     const next = await ana.context.newPage(); await ana.page.close(); await sleep(500); await next.goto(moving.origin);
     await until("the third", async () => (await version(next).catch(() => "")) === "third");
+    expect(await next.evaluate(() => caches.keys())).toHaveLength(2); expect(await next.evaluate(async (p) => (await fetch(p)).status, gone)).toBe(404);
     expect(ana.errors).toEqual([]);
   } finally { await ana.context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -75,6 +80,12 @@ test("a host halfway through a deploy, with the page before: not installed, and 
     await until("tried", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !r!.installing)));
     expect(await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting))).toBe(false);
     expect(await page.evaluate(() => caches.keys())).toHaveLength(1);
+    // Back to the first version, but with the page of a next one: the files in use are not touched.
+    cpSync(join(BUILT, "direct-sw.js"), at); writeFileSync(at, `${readFileSync(at, "utf8")}\n// again`);
+    writeFileSync(join(dir, "direct.html"), "<!doctype html><title>of another build</title>");
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined, () => undefined));
+    await until("tried again", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !r!.installing)));
+    await context.setOffline(true); await page.reload(); await expect(page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
   } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 

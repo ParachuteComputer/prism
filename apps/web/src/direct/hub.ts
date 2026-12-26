@@ -4,7 +4,7 @@
  * is renewed; the hub can end it. There is no Prism Server and no shared key.
  */
 import { VaultRequestError } from "@prism/core/shell";
-import { cacheDeleteScope, clearReadCache } from "../offline/readCache";
+import { clearReadCache } from "../offline/readCache";
 
 interface Session { hub: string; vault: string; clientId: string; access: string; refresh: string; expires: number; user: string; ended?: boolean }
 interface Attempt { hub: string; vault: string; clientId: string; verifier: string; state: string; hash: string }
@@ -97,7 +97,7 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   }
   if (!r.ok || !said?.access_token) {
     const over = !r.ok && OVER.includes(said?.error ?? "");
-    if (over && renewing) { void cacheDeleteScope(scope()); localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
+    if (over && renewing) { void clearReadCache(); localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
     throw new VaultRequestError(over ? 401 : 503, `The hub did not give a key (${said?.error ?? r.status}).`);
   }
   const claims = claimsOf(said.access_token);

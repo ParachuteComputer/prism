@@ -28,7 +28,7 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
     if (refused) throw refused;
     return live ?? { value: (await r.json()) as T, kept: new Date(Number(r.headers.get("x-prism-cache-stored"))).toISOString() };
   } catch (e) {
-    if (e instanceof VaultRequestError && e.status === 401) await cacheDeleteScope(at); // no access: no copies either
+    if (e instanceof VaultRequestError && e.status === 401) await clearReadCache(); // no access: no copies either, nor the lists beside them (the calendar's, searches)
     throw e;
   } finally { if (scope() !== at) await cacheDeleteScope(at); }
 }
@@ -53,7 +53,7 @@ export function startOffline(): void {
   window.addEventListener("storage", () => {
     const was = at; at = scope();
     if (at === was) return;
-    if (!at) void clearReadCache(); else if (was) void cacheDeleteScope(was);
+    if (!at || was) void clearReadCache();
   });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && at && scope() === at) void flushPendingCacheWrites(); }); // a phone may end the app now
 }
