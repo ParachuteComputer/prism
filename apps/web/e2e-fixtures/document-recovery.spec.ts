@@ -182,6 +182,60 @@ for (const closed of [false, true]) {
   });
 }
 
+/** Access is back, and the person applies the draft that was kept. */
+const applyDraft = async (page: import("@playwright/test").Page) => {
+  await page.evaluate(async ({ id, body }) => {
+    (window as any).prismFixtureControls.rejectWrite = false;
+    const now = await (await fetch("/api/notes/field-notes")).json(), modulePath = "/src/offline/outbox.ts";
+    await (await import(/* @vite-ignore */ modulePath)).resolveConflict(id, body, now.updatedAt);
+  }, (await drafts(page))[0]);
+  await expect.poll(async () => (await drafts(page)).length).toBe(0);
+};
+const storedText = (page: import("@playwright/test").Page) => page.evaluate(async () => (await (await fetch("/api/notes/field-notes")).json()).content as string);
+
+test("a refused draft applied without typing on: the notice goes, and the page takes later changes again", async ({ page }) => {
+  await page.goto(path);
+  await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
+  const editor = page.locator(".tiptap[contenteditable=true]"), footer = page.locator(".document-save-footer");
+  await expect(editor).toBeVisible();
+  await page.evaluate(() => (window as any).prismFixtureControls.rejectWrite = true);
+  await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" APPLIED_LATER"); await editor.press("ControlOrMeta+s");
+  await expect(footer).toContainText("It has not been sent.");
+  await applyDraft(page); expect(await storedText(page)).toContain("APPLIED_LATER");
+  await expect(footer).not.toContainText("It has not been sent.");
+  await editor.blur();
+  await page.evaluate(async () => {
+    await fetch("/api/notes/field-notes", { method: "PATCH", body: JSON.stringify({ content: "<p>Changed by somebody else.</p>" }) });
+    (window as any).prismFixtureInvalidate("field-notes");
+  });
+  await expect(editor).toContainText("Changed by somebody else.");
+});
+
+for (const closed of [false, true]) {
+  test(`an edit undone during a slow save that is refused stays undone${closed ? ", also when the page is closed meanwhile" : ""}`, async ({ page }) => {
+    await page.goto(path);
+    await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
+    const editor = page.locator(".tiptap[contenteditable=true]");
+    await expect(editor).toBeVisible();
+    await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" SAVED."); await editor.press("ControlOrMeta+s");
+    await expect(page.locator(".document-save-footer")).toContainText(/Saved \d/); await page.waitForTimeout(700); // the next words are an undo step of their own
+    const before = await editor.innerText();
+    await page.evaluate(() => {
+      const w = window as any, real = window.fetch; w.prismFixtureControls.rejectWrite = true; w.sends = 0;
+      const held = new Promise<void>((ok) => { w.release = ok; });
+      window.fetch = async (input, init) => { if (init?.method === "PATCH" && String(input).includes("field-notes")) { w.sends++; await held; } return real(input, init); };
+    });
+    await editor.pressSequentially(" TAKEN_BACK"); await editor.press("ControlOrMeta+s");
+    await expect.poll(() => page.evaluate(() => (window as any).sends)).toBe(1);
+    await editor.press("ControlOrMeta+z"); await expect(editor).not.toContainText("TAKEN_BACK"); expect(await editor.innerText()).toBe(before);
+    if (closed) await page.evaluate(() => (window as any).prismFixtureUI.getState().closeAllTabs());
+    await page.evaluate(() => (window as any).release());
+    // The refused text waits for review, and the undone one behind it.
+    await expect.poll(async () => (await drafts(page)).map((d) => [d.state, d.body.includes("TAKEN_BACK")])).toEqual([["blocked", true], ["queued", false]]);
+    await applyDraft(page); expect(await storedText(page)).toMatch(/ SAVED\.<\/p>$/);
+  });
+}
+
 test("the notice about an unsent draft stays when the page only moved on without it", async ({ page }) => {
   await page.goto(path);
   await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));

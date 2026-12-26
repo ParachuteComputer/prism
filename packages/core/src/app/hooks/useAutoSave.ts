@@ -28,7 +28,7 @@ interface PendingSaveHandle {
    *  failed  a save failed and the draft is only in this editor
    */
   state: () => EditorSaveState;
-  /** The content this editor last wrote successfully (null = nothing written yet). */
+  /** The content this editor last wrote successfully, or was refused and keeps on the device (null = neither yet). */
   saved: () => string | null;
   /** The revision (`updatedAt`) this editor's content is built on. */
   base: () => string | null;
@@ -205,7 +205,8 @@ export function useAutoSave(
     }
     const content = getContent();
     // Typed and taken back: nothing to save. Where a dirty page gets no notice (Markdown), it must count as clean again.
-    if (content === lastContentRef.current) {
+    // Not after a refusal: the draft on the device holds what was taken back, so the text without it must follow.
+    if (content === lastContentRef.current && !refusedRef.current) {
       pendingRef.current = false;
       if (client.pageFormat && !parkedRef.current) { touchedRef.current = heldRef.current = false; setSaveError(null); reportSaveFailure(syncKey, null); }
       markDirty(syncKey, false);
@@ -259,6 +260,7 @@ export function useAutoSave(
             await client.preserveDraft(noteId, content, sourceScope);
             stillTyped();
             refusedRef.current = true;
+            lastContentRef.current = content;
             setSaveError(NOT_SENT);
           } catch {
             setSaveError("Your draft could not be saved on this device. Keep this page open and copy your changes before leaving.");
@@ -332,14 +334,14 @@ export function useAutoSave(
         : heldRef.current ? "failed"
         : pendingRef.current || inFlight.current !== null || touchedRef.current ? "dirty"
         : "clean",
-      saved: () => (wroteRef.current ? lastContentRef.current : null),
+      saved: () => (wroteRef.current || refusedRef.current ? lastContentRef.current : null),
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
       rebase: (updatedAt, content) => {
-        baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false;
+        baseRef.current = { ...baseRef.current, base: updatedAt, content }; queuedRef.current = false;
         // What waited behind a refused draft has been sent once the page holds what this editor shows, and the device, for the same person, none.
         const sent = () => refusedRef.current && content === getContent() && client.scope?.() === sourceScope;
-        if (sent()) void client.hasPendingWritesFor?.(noteId).then((left) => { if (!left && sent()) { refusedRef.current = heldRef.current = false; setSaveError(null); } }, () => undefined);
+        if (sent()) void client.hasPendingWritesFor?.(noteId).then((left) => { if (!left && sent()) { refusedRef.current = heldRef.current = false; if (!pendingRef.current) touchedRef.current = false; setSaveError(null); } }, () => undefined);
       },
       mergedAt: () => mergedAtRef.current,
       unsent: () => pendingRef.current || inFlight.current !== null,
