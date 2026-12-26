@@ -205,8 +205,8 @@ export function useAutoSave(
     }
     const content = getContent();
     // Typed and taken back: nothing to save. Where a dirty page gets no notice (Markdown), it must count as clean again.
-    // Not after a refusal: the draft on the device holds what was taken back, so the text without it must follow.
-    if (content === lastContentRef.current && !refusedRef.current) {
+    // Not after a refusal: the draft on the device holds what was taken back, so the text without it must follow. (A question since then holds this very text.)
+    if (content === lastContentRef.current && (!refusedRef.current || parkedRef.current)) {
       pendingRef.current = false;
       if (client.pageFormat && !parkedRef.current) { touchedRef.current = heldRef.current = false; setSaveError(null); reportSaveFailure(syncKey, null); }
       markDirty(syncKey, false);
@@ -273,7 +273,6 @@ export function useAutoSave(
             await client.preserveDraft(noteId, content, sourceScope, "conflict");
             stillTyped();
             parkedRef.current = true;
-            refusedRef.current = false; // it is a question now, and says so
             lastContentRef.current = content;
             setSaveError("This page changed somewhere else. Your version is saved on this device — open “Needs review” to compare before applying it.");
           } catch {

@@ -254,7 +254,7 @@ for (const [status, says] of [[403, "It has not been sent."], [409, "open “Nee
     }, status);
     await editor.pressSequentially(" MINE"); await editor.press("ControlOrMeta+s"); await expect(footer).toContainText(says);
     const reads = () => page.evaluate(() => (window as any).prismFixtureReads.filter((id: string) => id === "field-notes").length);
-    const readAgain = async () => { const before = await reads(); await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await expect.poll(reads).toBeGreaterThan(before); await page.waitForTimeout(1000); };
+    const readAgain = async () => { const before = await reads(); await expect.poll(async () => { await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await page.waitForTimeout(500); return reads(); }).toBeGreaterThan(before); await page.waitForTimeout(1000); };
     // Read while the draft waits, the page shows the draft under the newest revision: not one this editor has seen.
     await readAgain();
     await emptyOutbox(page); await readAgain();
@@ -279,6 +279,10 @@ test("a clash after a refusal stays a question: saving again neither renames it 
   await expect(footer).toContainText("open “Needs review”");
   await editor.press("ControlOrMeta+s"); await page.waitForTimeout(1500);
   await expect(footer).toContainText("open “Needs review”"); expect((await drafts(page)).map((d) => d.state)).toEqual(["conflict"]);
+  // More words wait behind the question: not "Saved".
+  await editor.pressSequentially(" MORE"); await editor.press("ControlOrMeta+s");
+  await expect.poll(async () => (await drafts(page)).map((d) => d.state)).toEqual(["conflict", "queued"]);
+  await expect(footer).toContainText("It has not been sent."); await expect(footer).not.toContainText(/Saved \d/);
 });
 
 test("the notice about an unsent draft stays when the page only moved on without it", async ({ page }) => {
