@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
-import { person, type Someone } from "./people";
+import { controlled, namedApp, person, signOut, type Someone } from "./people";
 import { samplePage } from "./sample";
 import { serveSite, type Site } from "./site";
 import { recordsApi, sleep, startParachute, type Stack } from "./stack";
@@ -28,6 +28,9 @@ if (process.env.PRISM_SHOTS === "1") {
       const noted = await api.make("Garden/Noted", "# Noted\n\nA <span data-comment-id=\"c1\">commented</span> word.\n");
       await ana.open(noted.id); await expect(page.getByTestId("read-only-reason")).toBeVisible(); await shot(page, "03-read-only");
       const now = await api.stored(plan.id); await api.write(now, samplePage.replace("Ask about the gate.", "Ask about the gate and the lock."));
+      await ana.open(plan.id); await ana.type("Ask about the gate", " today"); await sleep(3500);
+      const token = await namedApp(ana, stack, site, "Garden helper"), then = await api.stored(plan.id);
+      await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${plan.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: `${then.body.trimEnd()}\n\nThe helper checked the lock.\n`, if_updated_at: then.updatedAt }) });
       await ana.open(plan.id);
       await page.getByRole("button", { name: "Page actions", exact: true }).click(); await shot(page, "04-page-menu");
       await page.getByRole("menuitem", { name: /version history/i }).click(); await sleep(800); await shot(page, "05-history");
@@ -46,6 +49,15 @@ if (process.env.PRISM_SHOTS === "1") {
       await page.setViewportSize({ width: 1200, height: 800 }); await ana.open(plan.id);
       await page.evaluate(() => { const k = "prism-direct:session", s = JSON.parse(localStorage.getItem(k)!) as object; localStorage.setItem(k, JSON.stringify({ ...s, ended: true, refresh: "x", expires: 0 })); window.dispatchEvent(new Event("storage")); });
       await shot(page, "10-access-ended");
+      // On a phone, with no network from the first moment.
+      const ben = await person(browser, stack, site, stack.people[1], { width: 390, height: 844 });
+      await ben.open(plan.id); await controlled(ben.page); await sleep(3000); await ben.offline(true); await ben.reopen(plan.id); await ben.editor.waitFor();
+      await shot(ben.page, "14-phone-offline"); await ben.type("Ask about the gate", " (from the garden, offline)"); await sleep(1500); await shot(ben.page, "15-phone-offline-edit");
+      await ben.page.locator(".document-writing-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight)); await shot(ben.page, "16-phone-end-of-page");
+      await ben.page.evaluate(() => { document.documentElement.style.filter = "grayscale(1)"; }); await shot(ben.page, "17-phone-greyscale"); await ben.page.evaluate(() => { document.documentElement.style.filter = ""; });
+      await ben.offline(false); await sleep(3000); await shot(ben.page, "18-phone-sent");
+      await ben.page.getByRole("navigation", { name: "Mobile workspace" }).getByRole("button", { name: "Notes" }).click(); await signOut(ben.page); await ben.page.getByRole("button", { name: "Connect to Parachute" }).waitFor();
+      await ben.offline(true); await ben.reopen(); await ben.page.getByRole("button", { name: "Connect to Parachute" }).click(); await shot(ben.page, "19-phone-signed-out-offline");
     } finally { await site.stop(); await stack.stop(); }
   });
 }

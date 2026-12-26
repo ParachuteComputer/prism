@@ -53,12 +53,12 @@ test("a new version while somebody types: nothing is interrupted or lost, it say
 
 test("a broken deploy is not installed: a missing file answered with the start page leaves the version that works", async ({ browser }) => {
   const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
-  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  const moving = await serveSite(dir, { startPage: true }), context = await browser.newContext(), page = await context.newPage();
   try {
     await page.goto(moving.origin); await controlled(page);
     newVersion(dir, "broken"); rmSync(join(dir, "theme-boot.js"));
     await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined, () => undefined));
-    await sleep(2000);
+    await until("tried", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !r!.installing)));
     expect(await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting))).toBe(false);
     await context.setOffline(true); await page.reload(); await expect(page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
     expect(await version(page)).toBe("first");
@@ -66,7 +66,7 @@ test("a broken deploy is not installed: a missing file answered with the start p
 });
 
 test("a host that sends /direct.html on to /direct: installable, and it opens with no network at any of its addresses", async ({ browser }) => {
-  const pretty = await serveSite(BUILT, true), context = await browser.newContext(), page = await context.newPage();
+  const pretty = await serveSite(BUILT, { pretty: true }), context = await browser.newContext(), page = await context.newPage();
   try {
     await page.goto(pretty.origin);
     const manifest = await page.evaluate(async () => (await (await fetch(document.querySelector<HTMLLinkElement>("link[rel=manifest]")!.href)).json()) as { start_url: string; display: string; icons: Array<{ src: string }> });

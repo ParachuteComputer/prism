@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Browser, BrowserContext, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
@@ -133,6 +133,17 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
     offline: (yes: boolean) => context.setOffline(yes),
   };
   return me;
+}
+
+/** A program that asks for access under a name of its own, as an AI app does: registered, approved by the person, its own key. */
+export async function namedApp(ana: Someone, stack: Stack, site: Site, name: string): Promise<string> {
+  const redirect = `${site.origin}/helper`, verifier = randomBytes(32).toString("base64url");
+  const { client_id } = await (await fetch(`${stack.hub}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) })).json() as { client_id: string };
+  const page = await ana.context.newPage();
+  await page.goto(`${stack.hub}/oauth/authorize?${new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", scope: "vault:garden:read vault:garden:write", state: "s", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") })}`);
+  await page.getByRole("button", { name: "Approve", exact: true }).click(); await page.waitForURL(`${redirect}?**`);
+  const code = new URL(page.url()).searchParams.get("code")!; await page.close();
+  return ((await (await fetch(`${stack.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id, grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }) })).json()) as { access_token: string }).access_token;
 }
 
 /** Out through the account menu at the foot of the sidebar. */

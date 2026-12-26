@@ -4,10 +4,10 @@
  * anything read with wider access once there is less, and anything but the app's own files in the worker's hands.
  */
 import { readFileSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { connect, controlled, person, signOut, until, type Someone } from "./people";
+import { connect, controlled, namedApp, person, signOut, throughHub, until, type Someone } from "./people";
 import { jwt } from "./scripted";
 import { BUILT, serveSite, type Site } from "./site";
 import { recordsApi, sleep, startParachute, type Api, type Stack } from "./stack";
@@ -48,6 +48,8 @@ test("opened with no network: the page read before is there, the list too, and a
   await ana.reopen(rec.id); // closed once more, still with no network: the words are in the page
   await expect(ana.editor).toContainText("Dig the long bed. Twice.");
   expect((await api.stored(rec.id)).body).toBe("Dig the long bed.\n");
+  await ana.reopen(other.id); // a page never read here is no empty page; and the edited one is not on screen when its words go out
+  await expect(ana.page.locator("#workspace-document")).toBeVisible(); await expect(ana.editor).toHaveCount(0);
   const before = ana.requests.length;
   await ana.offline(false);
   await until("sent", async () => (await api.stored(rec.id)).body === "Dig the long bed. Twice.\n");
@@ -57,8 +59,6 @@ test("opened with no network: the page read before is there, the list too, and a
   // What was sent is what the next start without a network shows, although nobody read it from the vault again.
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.editor).toContainText("Dig the long bed. Twice.");
-  await ana.reopen(other.id); // a page never read here says so, and is not an empty page
-  await expect(ana.page.locator("#workspace-document")).toBeVisible(); await expect(ana.editor).toHaveCount(0);
   await ana.context.close();
 });
 
@@ -124,12 +124,12 @@ test("back from the hub through the worker: signed in, no code left anywhere; an
 test("a second person on the device, connected without the first one signing out, sees nothing of theirs", async ({ browser }) => {
   const secret = `Medlar ${randomBytes(6).toString("hex")}`, rec = await api.make("Secret/First", `${secret}\n`), ana = await person(browser, stack, site, stack.people[0]);
   await readable(ana, rec.id, secret);
-  await ana.offline(true); await ana.type(secret, " and my own words"); await expect(ana.page.getByTestId("waiting")).toBeVisible(); await ana.offline(false);
-  await ana.page.evaluate(() => localStorage.removeItem("prism-direct:session")); // as a browser that lost it: no sign-out ran
-  await ana.context.clearCookies();
   await ana.context.route("**/api/records/**", (r) => (r.request().method() === "PATCH" ? r.abort() : r.continue()));
-  await ana.page.goto(`${site.origin}/?again`);
-  await connect(ana.page, stack, site, stack.people[1]);
+  await ana.offline(true); await ana.type(secret, " and my own words"); await expect(ana.page.getByTestId("waiting")).toBeVisible(); await ana.offline(false);
+  await ana.page.evaluate(() => history.replaceState(null, "", "/")); // not back to her page, which the second person may open for themselves
+  await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), ended: true })); window.dispatchEvent(new Event("storage")); }); // "Connect again", and somebody else does
+  await ana.context.clearCookies();
+  await ana.page.getByRole("button", { name: "Connect again" }).click(); await throughHub(ana.page, site, stack.people[1]);
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.page.getByTestId("direct-bar")).toContainText("Offline");
   await sleep(1500);
@@ -184,20 +184,9 @@ test("access that ends takes the kept pages with it, not the words", async ({ br
   await ana.context.close();
 });
 
-/** A program that asks for access under a name of its own, as an AI app does: registered, approved by the person, its own key. */
-async function helper(ana: Someone, name: string): Promise<string> {
-  const redirect = `${site.origin}/helper`, verifier = randomBytes(32).toString("base64url");
-  const { client_id } = await (await fetch(`${stack.hub}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) })).json() as { client_id: string };
-  const page = await ana.context.newPage();
-  await page.goto(`${stack.hub}/oauth/authorize?${new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", scope: "vault:garden:read vault:garden:write", state: "s", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") })}`);
-  await page.getByRole("button", { name: "Approve", exact: true }).click(); await page.waitForURL(`${redirect}?**`);
-  const code = new URL(page.url()).searchParams.get("code")!; await page.close();
-  return ((await (await fetch(`${stack.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id, grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }) })).json()) as { access_token: string }).access_token;
-}
-
 test("history says who: You, an agent by its name, Someone else, Another app; never an id", async ({ browser }) => {
   const rec = await api.make("Who/Wrote", "Start.\n"), ana = await person(browser, stack, site, stack.people[0]), ben = await person(browser, stack, site, stack.people[1]);
-  const token = await helper(ana, "Garden helper");
+  const token = await namedApp(ana, stack, site, "Garden helper");
   const saved = async (text: string) => until(text, async () => (await api.stored(rec.id)).body.includes(text));
   await ana.open(rec.id); await ana.type("Start.", " ana"); await saved("ana");
   await ben.open(rec.id); await ben.type("Start.", " ben"); await saved("ben");
@@ -237,9 +226,11 @@ for (const width of [390, 320]) {
   test(`the last line of a long page can be scrolled clear of the bars, ${width} px, offline with words waiting`, async ({ browser }) => {
     const rec = await api.make(`Long/${width}`, `${"Dig the bed.\n\n".repeat(60)}The end.\n`), ana = await person(browser, stack, site, stack.people[0], { width, height: 700 });
     await ana.open(rec.id); await ana.offline(true); await ana.type("Dig the bed.", " x"); await expect(ana.page.getByTestId("waiting")).toBeVisible();
+    // The most the bar says: several lines on a narrow phone.
+    if (width === 320) await ana.page.evaluate(() => { const k = "prism-direct:session"; localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), ended: true })); window.dispatchEvent(new Event("storage")); });
     await ana.page.locator(".document-writing-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight));
     const bar = ana.page.getByTestId("direct-bar"), end = ana.editor.getByText("The end.");
-    await expect.poll(async () => { const [b, l] = [(await bar.boundingBox())!, (await end.boundingBox())!]; return l.y + l.height <= b.y; }).toBe(true);
+    await expect.poll(async () => { const [b, l] = [(await bar.boundingBox())!, (await end.boundingBox())!]; return l.y + l.height + 8 <= b.y; }).toBe(true);
     await end.click(); await ana.page.keyboard.press("End"); await ana.page.keyboard.type(" Really."); await expect(ana.editor).toContainText("The end. Really."); // and typed in
     await ana.context.close();
   });

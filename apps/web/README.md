@@ -27,6 +27,23 @@ Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgroun
 | `pages.ts` | history and restore, move, duplicate, Trash, files |
 | `saves.ts`, `SavesPanel.tsx` | offline edits, paragraph merge, "Needs review", access that ended |
 | `live.ts` | the vault's live socket |
+| `offline.ts` | the page list and every page read, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection |
+| `worker.js`, `update.ts` | the service worker that keeps the app's own files, and how a new version starts |
+| `writers.ts` | who wrote a version, in words |
+
+**Without a network** the app opens, shows the pages read on this device, and takes edits to them; they go out when the
+connection is back. Not there offline: pages never opened here, pictures and files, search, history, and making, moving
+or trashing a page.
+
+- **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
+  access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page the vault
+  no longer lists goes at the next look at the list; nothing is older than 30 days. Unsent words are kept apart, stay
+  after signing out (the app asks first), and are only shown to who typed them.
+- **The worker keeps this build's own files and nothing else**: never an answer from a hub or a vault, a key, or an address with a
+  sign-in code. The build writes its list (`vite.direct.config.ts`).
+- **A new version** is fetched beside the running one and starts with the next start, when no other tab is open. No page is reloaded by itself.
+- **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`.
+  Serve `direct-sw.js` and `direct.html` without long caching. Keep the last version's `assets/` for a while: a tab left open may still ask for them.
 
 - **Trash is a tag** (`prism-trashed`), as in Prism with a server: Parachute's own delete removes a page's files at once.
 - **Pages are Markdown.** What Markdown can't hold opens read-only with the reason (`unsafePage` in `packages/core/src/lib/markdown/pageMarkdown.ts`).

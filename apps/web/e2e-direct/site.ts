@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".webmanifest": "application/manifest+json" };
 export interface Site { origin: string; requests: string[]; stop(): Promise<void> }
-/** `pretty`: as a host that sends /direct.html on to /direct. */
-export async function serveSite(dir = BUILT, pretty = false): Promise<Site> {
+/** As some hosts do: `pretty` sends /direct.html on to /direct, `startPage` answers a missing file with the start page and 200. */
+export async function serveSite(dir = BUILT, { pretty = false, startPage = false } = {}): Promise<Site> {
   if (!existsSync(join(dir, "direct.html"))) throw new Error("Build the direct client first: npm run build:direct -w @prism/web");
   const requests: string[] = [];
   const server = createServer((q, s) => {
@@ -18,7 +18,10 @@ export async function serveSite(dir = BUILT, pretty = false): Promise<Site> {
     const file = join(dir, path === "/" || (pretty && path === "/direct") ? "direct.html" : path);
     requests.push(path);
     if (pretty && path === "/direct.html") { s.writeHead(308, { location: "/direct" }).end(); return; }
-    if (!file.startsWith(dir) || !existsSync(file) || !statSync(file).isFile()) { s.writeHead(404).end(); return; }
+    if (!file.startsWith(dir) || !existsSync(file) || !statSync(file).isFile()) {
+      if (startPage) { s.writeHead(200, { "content-type": "text/html" }); createReadStream(join(dir, "direct.html")).pipe(s); } else s.writeHead(404).end();
+      return;
+    }
     s.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
     createReadStream(file).pipe(s);
   });
