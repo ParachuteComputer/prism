@@ -16,7 +16,7 @@ const freePort = () => new Promise<number>((ok, no) => { const s = createServer(
 export const portOpen = (port: number) => new Promise<boolean>((ok) => { const c = connect(port, "127.0.0.1"); c.on("connect", () => { c.destroy(); ok(true); }); c.on("error", () => ok(false)); });
 
 export interface Person { name: string; password: string }
-export interface Stack { work: string; hub: string; vaultOrigin: string; vault: string; people: [Person, Person]; agent: string; admin: string; ports: number[]; /** Nobody gets through to the hub, or everybody again. */ cut(yes: boolean): void; stop(): Promise<void> }
+export interface Stack { work: string; hub: string; vaultOrigin: string; vault: string; people: [Person, Person]; agent: string; admin: string; ports: number[]; /** Nobody gets through to the hub, or everybody again. */ cut(yes: boolean): void; /** Page saves that went over the wire so far. */ saves(): number; stop(): Promise<void> }
 /** A record as the vault answers it. */
 export interface Rec { id: string; path: string; body: string; fields: Record<string, unknown>; tags: string[]; types: string[]; updatedAt: string; lastUpdatedBy?: string }
 
@@ -28,15 +28,16 @@ function coreDir(): string {
 
 /** The hub's own address, in front of the port it listens on: a wire that can be cut. */
 async function wire(to: number) {
-  const open = new Set<Socket>(); let gone = false;
+  const open = new Set<Socket>(); let gone = false, saves = 0;
   const server = createServer((from) => {
     if (gone) { from.destroy(); return; }
     const on = connect(to, "127.0.0.1");
+    from.on("data", (d) => { if (d.toString("latin1").startsWith("PATCH /")) saves++; });
     for (const [a, b] of [[from, on], [on, from]] as const) { open.add(a); a.on("error", () => b.destroy()); a.on("close", () => { open.delete(a); b.destroy(); }); a.pipe(b); }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const cut = (yes: boolean) => { gone = yes; if (yes) for (const s of open) s.destroy(); };
-  return { port: (server.address() as AddressInfo).port, cut, stop: () => new Promise<void>((r) => { cut(true); server.close(() => r()); }) };
+  return { port: (server.address() as AddressInfo).port, cut, saves: () => saves, stop: () => new Promise<void>((r) => { cut(true); server.close(() => r()); }) };
 }
 
 export async function startParachute(again = true): Promise<Stack> {
@@ -77,7 +78,7 @@ export async function startParachute(again = true): Promise<Stack> {
     if (!made.ok) throw new Error(`create user: ${made.status}`);
     // The outside writer (an AI, a script): its own named key, write on this vault only.
     const agent = (JSON.parse(cli("auth", "mint-token", "--scope", "vault:garden:write", "--expires-in", "3600", "--label", "garden-agent", "--json")) as { token: string }).token;
-    return { work, hub, vaultOrigin, vault: "garden", people, agent, admin, ports: [front.port, ...ports], cut: front.cut, stop };
+    return { work, hub, vaultOrigin, vault: "garden", people, agent, admin, ports: [front.port, ...ports], cut: front.cut, saves: front.saves, stop };
   } catch (e) { await stop(); throw e; }
 }
 

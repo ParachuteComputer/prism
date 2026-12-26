@@ -113,6 +113,7 @@ export type Someone = Awaited<ReturnType<typeof person>>;
 /** A person in their own browser, signed in, with every request it makes on record. Without the app's worker unless
  *  a test is about it: in WebKit no request of a page that has one can be held or answered by a test. */
 export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }, { worker = false } = {}) {
+  site.cut(false); stack.cut(false); // the test before may have ended without a network
   const context = await browser.newContext({ viewport, serviceWorkers: worker ? "allow" : "block" }), page = await context.newPage();
   const requests: string[] = [], errors: string[] = [];
   context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));

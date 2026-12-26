@@ -64,6 +64,7 @@ test("opened with no network: the page read before is there, the list too, and a
   const rec = await api.make("Cold/Bed", "Dig the long bed.\n"), ana = await person(browser, stack, site, stack.people[0], { width: 390, height: 844 }, { worker: true });
   const other = await api.make("Cold/Unread", "Never opened here.\n");
   await readable(ana, rec.id, "Dig the long bed.");
+  const before = stack.saves();
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.editor).toContainText("Dig the long bed.");
   await expect(ana.page.getByTestId("offline-copy-notice")).toBeVisible();
@@ -81,7 +82,7 @@ test("opened with no network: the page read before is there, the list too, and a
   await until("sent", async () => (await api.stored(rec.id)).body === "Dig the long bed. Twice.\n");
   await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
   await sleep(3000);
-  expect((await api.call<{ total: number }>("GET", `/records/${rec.id}/versions`)).body.total).toBe(1); // one change, as the vault counts them
+  expect(stack.saves() - before).toBe(1);
   // What was sent is what the next start without a network shows, although nobody read it from the vault again.
   await ana.offline(true); await ana.reopen(rec.id);
   await expect(ana.editor).toContainText("Dig the long bed. Twice.");
