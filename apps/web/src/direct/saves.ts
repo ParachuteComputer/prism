@@ -169,7 +169,7 @@ async function catchUp(id: string): Promise<void> {
   // Merged: the editor is no longer parked, and the page comes into it around the caret like any other change.
   while (parked() && !composing && hasUnsentTyping(id)) await flushPendingSaves(id).catch(ifClash);
   if (!parked()) return;
-  if (composing) { afterWord.add(() => void catchUp(id).catch(() => undefined)); return; } // a failed save says so in the editor
+  if (composing) { afterWord.add(() => void catchUp(id).then(() => noteChanged(id), () => undefined)); return; } // a failed save says so in the editor
   discardPendingSaves(id);
   // Into the open editor, not a new one: whoever is typing again must not lose the caret, and the letters after it.
   if (!now || !applyInPlace(id, now.content, now.updatedAt)) useUIStore.getState().bumpNoteRevision(id);
