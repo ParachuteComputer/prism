@@ -3,8 +3,6 @@
  * and back, and words typed with no connection that go out after the page is loaded again. Each leaves a
  * picture of where it ended (test-results/direct).
  */
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 import { person, throughHub, until } from "./people";
 import { serveSite, type Site } from "./site";
@@ -47,41 +45,4 @@ test("offline edit, page loaded again: the words are sent, once, and are on scre
   expect(ana.errors).toEqual([]);
   await ana.page.screenshot({ path: info.outputPath("sent.png") });
   await ana.context.close();
-});
-
-/** A page of the hub's own that, the moment its first box is filled, is replaced by a look-alike elsewhere. */
-const FORMS = {
-  "signing in": '<input name="username"><input name="password" type="password"><button>Sign in</button>',
-  "picking a first password": '<input type="password"><input name="new_password" type="password"><input type="password"><button>Change password</button>',
-};
-for (const [what, boxes] of Object.entries(FORMS)) {
-  test(`the walk through the hub gives a password to the hub only: a look-alike takes over while ${what}`, async ({ page }) => {
-    const serve = async (html: () => string) => { const s = createServer((_q, r) => { r.setHeader("content-type", "text/html"); r.end(html()); }); await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok)); return { s, at: `http://127.0.0.1:${(s.address() as AddressInfo).port}` }; };
-    const other = await serve(() => `<form>${boxes}</form>`);
-    const hub = await serve(() => `<form>${boxes}</form><script>document.querySelector("input").addEventListener("input", () => { document.forms[0].remove(); location.href = "${other.at}/"; });</script>`);
-    try {
-      await page.goto(hub.at);
-      await expect(throughHub(page, { ...stack, hub: hub.at }, site, { name: "ana", password: "not-a-real-one" })).rejects.toThrow();
-      await page.waitForURL(`${other.at}/`);
-      expect(await page.locator('input[type="password"]').evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value).join(""))).toBe("");
-    } finally { for (const { s } of [hub, other]) { s.closeAllConnections(); s.close(); } }
-  });
-}
-
-test("the walk through the hub gives no password to a page without an address", async ({ page }) => {
-  await page.goto(`data:text/html,${encodeURIComponent(`<form>${FORMS["signing in"]}</form>`)}`);
-  await expect(throughHub(page, stack, site, { name: "ana", password: "not-a-real-one" })).rejects.toThrow(/Not the hub/);
-  expect(await page.inputValue('input[name="password"]')).toBe("");
-});
-
-test("the walk through the hub gives a password to the hub only, not to a look-alike it was sent to", async ({ page }) => {
-  const asked: string[] = [];
-  const other = createServer((q, r) => { asked.push(q.method!); r.setHeader("content-type", "text/html"); r.end('<form method="post"><input name="username"><input name="password" type="password"><button>Sign in</button></form>'); });
-  await new Promise<void>((ok) => other.listen(0, "127.0.0.1", ok));
-  try {
-    await page.goto(`http://127.0.0.1:${(other.address() as AddressInfo).port}/`);
-    await expect(throughHub(page, stack, site, { name: "ana", password: "not-a-real-one" })).rejects.toThrow(/Not the hub/);
-    expect(await page.inputValue('input[name="password"]')).toBe("");
-    expect(asked).not.toContain("POST");
-  } finally { other.closeAllConnections(); other.close(); }
 });

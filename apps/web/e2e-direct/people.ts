@@ -1,37 +1,70 @@
 import { randomBytes } from "node:crypto";
-import type { Browser, Locator, Page } from "@playwright/test";
+import type { Browser, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
 /** From the client's own connect screen through the hub's own pages, back to the app. */
 export async function connect(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
-  if (!page.url().startsWith(site.origin) || !(await page.getByRole("button", { name: "Connect to Parachute" }).count())) await page.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=${stack.vault}`);
+  if (!at(page, site.origin) || !(await page.getByRole("button", { name: "Connect to Parachute" }).count())) await page.goto(`${site.origin}/?hub=${encodeURIComponent(stack.hub)}&vault=${stack.vault}`);
   await page.getByRole("button", { name: "Connect to Parachute" }).click();
   await throughHub(page, stack, site, who);
 }
+/** Is the page at this origin? As the browser says, not the page: its own scripts can't change the answer.
+ *  With the slash, so that a longer port, a name before an "@", blob:, data: and about: are all somewhere else. */
+const at = (page: Page, origin: string) => page.url().startsWith(`${origin}/`);
+const notHub = (url: string) => { const { origin, protocol } = new URL(url); return new Error(`Not the hub: ${origin === "null" ? protocol : origin}`); };
 /** Connected, asked of one document in one go: two questions could be answered by the page being left and the hub's. */
 const inside = (page: Page, site: Site) => page.evaluate((origin) => location.origin === origin && !!document.querySelector('[data-testid="direct-bar"]') && !document.querySelector('[data-testid="ended"]'), site.origin).catch(() => false);
+
+/**
+ * THE RULE for passwords and presses on the way through the hub. It is held here and nowhere else;
+ * hub-rule.spec.ts tries every way round it.
+ *  1. A password is typed, and a button or link pressed, only in a page the browser says is at the hub's
+ *     own origin (scheme, host and port), and only in that very page: if another takes over, nothing is.
+ *  2. What that page then sends, by form, button, link or script, goes to the hub's origin, or to the
+ *     client's, the one place the hub sends people back to. To any other it is stopped before it leaves.
+ *  3. The same for every redirect after a form. A link carries nothing: wherever its redirects end, 1 holds.
+ * The hub's own page is trusted with the password it asks for; who else it could be sent to is not its choice.
+ */
+async function answerHub(page: Page, hub: string, client: string, boxes: Array<[Locator, string]>, press: Locator): Promise<void> {
+  const allowed = (url: string) => [hub, client].some((origin) => url.startsWith(`${origin}/`));
+  let refuse!: (why: Error) => void; const refused = new Promise<never>((_ok, no) => { refuse = no; }); refused.catch(() => undefined);
+  let over = false; const no = (where: string) => { over = true; refuse(notHub(where)); };
+  // The page's own requests and every change of page (a new window's too) that begins here.
+  const guard = async (route: Route) => {
+    const r = route.request(); let from = `${hub}/`;
+    try { from = r.frame().url(); } catch { /* a new window's first request: it has no page yet */ }
+    if (allowed(r.url()) || !(r.isNavigationRequest() || from.startsWith(`${hub}/`))) return route.fallback();
+    no(r.url()); await route.abort();
+  };
+  const context = page.context(), failed = (r: Request) => { if (r.isNavigationRequest() && r.redirectedFrom() && !allowed(r.url())) no(r.url()); };
+  const hands = await Promise.all([press, ...boxes.map(([box]) => box)].map(async (l) => (await l.elementHandle())!)), [button, ...inputs] = hands;
+  // Asked after the elements are in hand: they are this page's, and die with it.
+  if (!at(page, hub)) throw notHub(page.url());
+  await page.route("**/*", guard); await context.route("**/*", guard); context.on("requestfailed", failed); // the page's own routes would go before the context's
+  // Redirects never reach `guard`, nor do sockets: the browser itself holds the page to this policy.
+  await button!.evaluate((_el, policy) => {
+    const meta = document.createElement("meta"); meta.httpEquiv = "Content-Security-Policy"; meta.content = policy; document.head.append(meta);
+    document.addEventListener("securitypolicyviolation", (e) => { document.documentElement.dataset.refused = e.blockedURI; });
+    document.documentElement.dataset.answered = "yes";
+  }, `form-action ${hub} ${client}; connect-src ${hub} ${client}`);
+  // Waited for until that page is really gone: a form answered twice waits for boxes that never come back.
+  const gone = page.waitForFunction(() => { const d = document.documentElement?.dataset; return d?.refused ? { to: d.refused } : !!d && !d.answered; }).then((h) => h.jsonValue()).then((end) => { if (typeof end === "object") no(end.to); });
+  const go = async () => { for (const [i, [, text]] of boxes.entries()) await inputs[i]!.fill(text); await button!.click(); };
+  try { await Promise.race([Promise.all([gone, go()]), refused]); await Promise.race([refused, sleep(0)]); }
+  finally { // Once refused, the guard stays: that page may still be trying.
+    if (!over) { context.off("requestfailed", failed); await context.unroute("**/*", guard); await page.unroute("**/*", guard); }
+  }
+}
+
 export async function throughHub(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
   const has = (what: string | Locator) => (typeof what === "string" ? page.locator(what) : what).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  /** One box or button of one page, proved to be the hub's. It stays that page's: if another page takes
-   *  over, using it fails, where a selector would go on in whatever page is there by then. */
-  const ofHub = async (what: Locator) => {
-    const it = (await what.elementHandle())!, from = await it.evaluate((el) => el.ownerDocument.location.origin);
-    if (from !== new URL(stack.hub).origin) throw new Error(`Not the hub: ${from}`);
-    return it;
-  };
-  /** Fill, press, then wait until that page is really gone: a form answered twice waits for boxes that never come back. */
-  const answer = async (boxes: Array<[Locator, string]>, what: Locator) => {
-    const filled = await Promise.all(boxes.map(async ([box, text]) => [await ofHub(box), text] as const)), pressed = await ofHub(what);
-    for (const [box, text] of filled) await box.fill(text);
-    await pressed.evaluate((el) => { el.ownerDocument.documentElement.dataset.answered = "yes"; });
-    await pressed.click();
-    await page.waitForFunction(() => !document.documentElement?.dataset.answered);
-  };
+  const answer = (boxes: Array<[Locator, string]>, press: Locator) => answerHub(page, stack.hub, site.origin, boxes, press);
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
-    if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
+    if (at(page, site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
+    if (!at(page, stack.hub)) throw notHub(page.url());
     const passwords = page.locator('input[type="password"]'), signIn = page.getByRole("link", { name: "Sign in", exact: true });
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
       const next = randomBytes(12).toString("base64url");
