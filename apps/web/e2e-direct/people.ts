@@ -27,7 +27,8 @@ const inside = (page: Page, site: Site) => page.evaluate((origin) => location.or
  *  3. The same for every redirect, but for a link's: a link carries nothing, and where it ends 1 holds again.
  *  4. If anything goes wrong, 2 stays in force.
  * This holds for a page that uses the browser as it is. The hub's own page is given the password anyway:
- * one that rewrites the browser's own functions, or sends by WebRTC, is not held.
+ * one that rewrites the browser's own functions, sends by WebRTC, or opened a socket to elsewhere before
+ * the walk came to it, is not held.
  */
 async function answerHub(page: Page, hub: string, client: string, boxes: Array<[Locator, string]>, press: Locator): Promise<void> {
   const within = (url: string | undefined, ...origins: string[]) => origins.some((origin) => !!url?.startsWith(`${origin}/`));
@@ -38,6 +39,7 @@ async function answerHub(page: Page, hub: string, client: string, boxes: Array<[
 
   const context = page.context(), others = context.pages().filter((p) => p !== page);
   for (const p of others) if ((await p.opener()) === page && !within(p.url(), client)) throw new Error("Not the hub: a window it opened");
+  const by = await page.opener(); if (by && !within(by.url(), client)) throw new Error("Not the hub: the window that opened it can listen");
   // The walk has moved on when the browser has loaded the next page: not when this one says so.
   let moved!: () => void, left = false; const gone = new Promise<void>((ok) => { moved = () => { left = true; ok(); }; });
   const guard = async (route: Route) => {

@@ -149,6 +149,11 @@ test.describe("what the hub's own page sends goes to the hub, or back to the cli
     hubPages = () => ({ html: copies("setTimeout(() => { new Image().src = to + v; }, 2500);", '<div style="position:fixed;inset:0"></div>') }); page.setDefaultTimeout(1000);
     await page.goto(`${hub.at}/`); await expect(walk(page)).rejects.toThrow(); await page.waitForTimeout(3000); expect(other.got).toEqual([]);
   });
+  test("a script that tells the window that opened the hub's page", async ({ page }) => {
+    otherPage = "<script>heard = ''; onmessage = (e) => { heard += e.data; };</script>"; hubPages = () => ({ html: `${signIn()}<script>addEventListener('input', (e) => opener.postMessage(e.target.value, '*'));</script>` });
+    await page.goto(`${other.at}/`); const [popup] = await Promise.all([page.waitForEvent("popup"), page.evaluate((at) => { window.open(at); }, `${hub.at}/`)]);
+    await refused(popup); await page.waitForTimeout(500); expect(await page.evaluate("heard")).toBe("");
+  });
   test("what the hub's page breaks of a policy of its own is its own affair", async ({ page }) => {
     hubPages = (path) => (path === "/" ? { html: `<meta http-equiv="Content-Security-Policy" content="img-src 'none'">${copies("new Image().src = '/x.png';")}` } : { status: 302, to: `${client.at}/` });
     await page.goto(`${hub.at}/`); await walk(page);
