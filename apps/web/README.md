@@ -22,12 +22,12 @@ Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgroun
 
 | File | What it does |
 |---|---|
-| `hub.ts` | sign-in at the hub (OAuth, PKCE), the key and its renewal, every call to the vault |
+| `hub.ts` | sign-in at the hub (OAuth, PKCE), the key and its renewal, every call to the vault and its time limit |
 | `DirectVaultClient.ts`, `records.ts` | the shared `VaultClient` over `/api/records` |
 | `pages.ts` | history and restore, move, duplicate, Trash, files |
 | `saves.ts`, `SavesPanel.tsx` | offline edits, paragraph merge, "Needs review", access that ended |
 | `live.ts` | the vault's live socket |
-| `offline.ts` | the page list and the pages read last, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection; the time limit on a page's requests |
+| `offline.ts` | the page list and the pages read last, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection |
 | `worker.js`, `update.ts` | the service worker that keeps the app's own files, and how a new version starts |
 | `writers.ts` | who wrote a version, in words |
 
@@ -35,9 +35,17 @@ Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgroun
 connection is back. Not there offline: pages never opened here, pictures and files, search, history, changing a title, tags or
 properties, and making, moving or trashing a page.
 
+- **What is kept: the rules** (each has its test in `e2e-direct/offline.spec.ts`).
+  1. The read cache has one generation, shared by all tabs and new after every clear (signing out, access that ends, connecting anew, another
+     person). A write carries the generation its question was asked under, and is dropped if that has changed.
+  2. A page the vault refuses (403, 404, 410) goes from the kept pages and from the kept list in one step, and no answer asked for before
+     that brings it back, in any tab.
+  3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer.
+     Then what is kept is shown. An answer that keeps coming is waited for.
+  4. "You" comes from this device's own record of its sign-ins, never from a name. A name an app chose for itself always reads "… (app)".
 - **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
-  access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page goes when
-  the vault refuses it or no longer lists it; nothing is older than 30 days. Unsent words are kept apart, stay
+  access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page also goes when
+  the vault no longer lists it; nothing is older than 30 days. Unsent words are kept apart, stay
   after signing out (the app asks first), and are only shown to who typed them. After a change of access they go on as far as the new
   access reads their pages; the rest are counted, not shown, until access is back or they are discarded.
 - **The worker keeps this build's own files and nothing else**: never an answer from a hub or a vault, a key, or an address with a
@@ -45,7 +53,7 @@ properties, and making, moving or trashing a page.
   which version ran last, whose files stay for a tab that began with it.
 - **Who wrote it.** History says "You" for what you wrote in Prism on this device, also before you connected again: the
   device remembers the ids its sign-ins got (at most 100; ids, not keys). Any app can call itself Prism at a hub, so from another device your own edits
-  read "Prism", not "You".
+  read "Prism (app)", not "You".
 - **A new version** is fetched beside the running one and starts with the next start, when no other tab is open. No page is reloaded by itself.
 - **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`.
   Serve `direct-sw.js` and `direct.html` without long caching. Keep the last version's `assets/` for a while: a tab left open may still ask for them.

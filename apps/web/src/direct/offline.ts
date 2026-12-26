@@ -5,11 +5,11 @@
  * edits still name the revision they were typed on, and the vault judges them.
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
-import { cacheDelete, cacheDeleteScope, cachePut, clearReadCache, flushPendingCacheWrites, readThrough, reconcileCachedNotes, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
-import { scope, vault } from "./hub";
+import { cacheDelete, cacheDeleteScope, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
+import { LATE, scope, session, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
-const JSON_TYPE = "application/json", GONE = [403, 404, 410], LATE = 504;
+const JSON_TYPE = "application/json", GONE = [403, 404, 410];
 export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
@@ -35,30 +35,36 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
   } finally { if (scope() !== at) await cacheDeleteScope(at); }
 }
 
-/** One question to the vault about one page. A refusal takes this device's copy of it along, whoever asked and why.
- *  No answer in a minute (longer for a long text on a slow line) is none: nothing waits behind it for good. */
+/** One question to the vault about one page. A refusal takes what this device keeps of it along, whoever asked and why. */
 export async function about<T>(id: string, method: "GET" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
-  const at = scope(), over = new AbortController();
-  let late: ReturnType<typeof setTimeout> | undefined;
-  // A race, not only the signal: the hub may be the one that is silent. Its renewal is left to end by itself, for a new key it gave would be lost.
-  const minute = new Promise<never>((_, no) => { late = setTimeout(() => { no(new VaultRequestError(LATE, "The vault did not answer.")); over.abort(); }, 60_000 + (JSON.stringify(body)?.length ?? 0) / 10); });
-  try { return await Promise.race([vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body, over.signal), minute]); }
+  const at = scope();
+  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
   catch (e) {
     // A save refused with 403 says nothing about reading, and a version that isn't there nothing about its page.
     if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
     throw e;
-  } finally { clearTimeout(late); }
+  }
 }
 export const readPage = async (id: string) => toNote(await about<Rec>(id, "GET"));
 
+/** Who is here and where the cache stands, taken when a write begins: what it brings back is kept only if both still hold. */
+export const hold = () => ({ at: scope(), mark: cacheMark() });
+export type Hold = ReturnType<typeof hold>;
 /** The page as the vault has it now, because this device just wrote it. */
-export async function keepPage(at: string, note: Note): Promise<void> {
+export async function keepPage({ at, mark }: Hold, note: Note): Promise<void> {
   const key = `${at}|${pageKey(note.id)}`, plain = Object.fromEntries(Object.entries(note).filter(([k]) => !k.startsWith("_")));
   await cacheDelete(key); // an older answer may still wait to be stored
-  if (at && scope() === at) await cachePut(key, JSON.stringify(plain), JSON_TYPE);
+  if (at && scope() === at && !session()?.ended) await cachePut(key, JSON.stringify(plain), JSON_TYPE, mark);
   if (scope() !== at) await cacheDelete(key);
 }
-export const forgetPage = (at: string, id: string) => cacheDelete(`${at}|${pageKey(id)}`);
+const others = new BroadcastChannel("prism-direct:refused"); // a tab may have asked for the page before this one was refused it
+others.onmessage = (e: MessageEvent<{ at: string; id: string }>) => void forgetHere(e.data.at, e.data.id);
+/** The copy of the page, its row in the kept list, and the calendar's own copy, which may name it. */
+function forgetHere(at: string, id: string): Promise<void> {
+  localStorage.removeItem(`prism:calendar-listing:${at}`);
+  return forgetCachedNote(at, id);
+}
+export const forgetPage = (at: string, id: string): Promise<void> => { others.postMessage({ at, id }); return forgetHere(at, id); };
 /** The vault's list is what this person may see now: a page it no longer names is not kept. */
 export const onlyThese = (ids: Iterable<string>) => reconcileCachedNotes(scope(), new Set(ids));
 

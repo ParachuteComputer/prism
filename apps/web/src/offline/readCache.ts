@@ -10,6 +10,8 @@
  * capped at MAX_ENTRIES and MAX_BYTES; a single body over MAX_BODY is not cached
  * (the `/tree` projection has its own, larger limit — TREE_MAX_BODY).
  * Cleared on sign-out, on a native 401, and when the signed-in account changes.
+ * One generation, new after every clear and shared by all tabs: a write carries the mark taken when its
+ * request began (`cacheMark`) and is dropped if the cache was cleared, or its page refused, meanwhile.
  * Every IDB failure degrades to "no cache", never to an error — but only after the
  * connection was replaced and the read tried again (`idbRetry`): on iOS a connection dies
  * while the app is in the background, and one dead read must not mean "never saved".
@@ -102,6 +104,28 @@ interface BodyRow {
   contentType: string;
 }
 
+// ── one generation ──
+/** Names nothing and nobody, so it stays when everything else is cleared. */
+const GENERATION_KEY = "prism:cache-generation";
+let clears = 0; // this tab's own count: it stands where localStorage does not work
+function generation(): string {
+  let shared: string | null = null;
+  try { shared = localStorage.getItem(GENERATION_KEY); } catch { /* private mode */ }
+  return `${clears}|${shared ?? ""}`;
+}
+function newGeneration(): void {
+  clears++;
+  // The random end: two tabs that clear at the same moment make two generations, not one.
+  try { localStorage.setItem(GENERATION_KEY, `${(parseInt(localStorage.getItem(GENERATION_KEY) ?? "", 10) || 0) + 1}.${Math.random().toString(36).slice(2, 10)}`); } catch { /* this tab's count */ }
+}
+/** Keys taken out one by one (a refused page, and the tree that named it), by when. */
+let refusals = 0;
+const refusedAt = new Map<string, number>();
+/** Where the cache stood when a request began. */
+export interface CacheMark { generation: string; refusals: number }
+export const cacheMark = (): CacheMark => ({ generation: generation(), refusals });
+const outdated = (key: string, mark: CacheMark): boolean => mark.generation !== generation() || (refusedAt.get(key) ?? 0) > mark.refusals;
+
 let dbp: Promise<IDBDatabase> | null = null;
 /** Keys the LRU never evicts: pages kept "Available offline" (NP-OF-04). */
 let protectedKeys = new Set<string>();
@@ -177,15 +201,16 @@ function result<T>(r: IDBRequest<T>): Promise<T> {
 // used to do that in the same tick as the response. Now the write waits for idle time, and a later
 // response for the same key replaces a write that has not run yet (a burst of refetches of one list
 // = one write). `cacheGet` answers from a waiting write, so nothing is ever missing.
-const waiting = new Map<string, { body: string; contentType: string; stored: number }>();
+const waiting = new Map<string, { body: string; contentType: string; stored: number; mark: CacheMark }>();
 let putScheduled = false;
 const idle = (fn: () => void) => {
   const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
   if (ric) ric(fn, { timeout: 2_000 });
   else setTimeout(fn, 50);
 };
-function schedulePut(key: string, body: string, contentType: string): void {
-  waiting.set(key, { body, contentType, stored: Date.now() });
+function schedulePut(key: string, body: string, contentType: string, mark: CacheMark): void {
+  if (outdated(key, mark)) return;
+  waiting.set(key, { body, contentType, stored: Date.now(), mark });
   if (putScheduled) return;
   putScheduled = true;
   idle(() => void drainPuts());
@@ -197,7 +222,7 @@ async function drainPuts(): Promise<void> {
   if (next.done) return;
   const [key, w] = next.value;
   waiting.delete(key);
-  await cachePut(key, w.body, w.contentType);
+  await cachePut(key, w.body, w.contentType, w.mark);
   if (waiting.size && !putScheduled) {
     putScheduled = true;
     idle(() => void drainPuts());
@@ -208,13 +233,13 @@ export async function flushPendingCacheWrites(): Promise<void> {
   while (waiting.size) {
     const [key, w] = waiting.entries().next().value!;
     waiting.delete(key);
-    await cachePut(key, w.body, w.contentType);
+    await cachePut(key, w.body, w.contentType, w.mark);
   }
 }
 
 export async function cacheGet(key: string): Promise<{ body: string; contentType: string; stored?: number } | null> {
   const w = waiting.get(key);
-  if (w) return { body: w.body, contentType: w.contentType, stored: w.stored };
+  if (w && !outdated(key, w.mark)) return { body: w.body, contentType: w.contentType, stored: w.stored };
   try {
     return await withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
@@ -235,7 +260,7 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
   }
 }
 
-export async function cachePut(key: string, body: string, contentType: string): Promise<void> {
+export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark()): Promise<void> {
   if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return;
   try {
     return await withDb(async (db) => {
@@ -247,6 +272,7 @@ export async function cachePut(key: string, body: string, contentType: string): 
         const t0 = db.transaction(["bodies", "index"], "readwrite");
         const idx = await result<IndexRow | undefined>(t0.objectStore("index").get(key));
         // Hashed only when it CAN be the same body: same length as the one stored (and that one has a print).
+        if (outdated(key, mark)) return;
         if (idx?.print && idx.size === body.length) {
           cacheStats.compared++;
           if (idx.print === fingerprint(body) && (await result<number>(t0.objectStore("bodies").count(key))) === 1) {
@@ -257,6 +283,7 @@ export async function cachePut(key: string, body: string, contentType: string): 
           }
         }
       }
+      if (outdated(key, mark)) return; // in the same turn as the write: a clear that comes now comes after it
       const stored = Date.now();
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").put({ key, body, contentType } satisfies BodyRow);
@@ -278,6 +305,33 @@ export async function cacheDelete(key: string): Promise<void> {
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").delete(key);
       t.objectStore("index").delete(key);
+      await done(t);
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The server refused one note: its body goes, and its row in the cached tree, in one transaction. An answer
+ * asked for before this, for the note or the tree, is not written any more.
+ */
+export async function forgetCachedNote(scope: string, id: string): Promise<void> {
+  const note = `${scope}|/notes/${encodeURIComponent(id)}`, tree = `${scope}|/tree`;
+  const without = (body: string) => JSON.stringify((JSON.parse(body) as { id: string }[]).filter((r) => r.id !== id));
+  refusals++; refusedAt.set(note, refusals); refusedAt.set(tree, refusals);
+  waiting.delete(note);
+  const w = waiting.get(tree);
+  if (w) waiting.set(tree, { ...w, body: without(w.body), mark: { ...w.mark, refusals } });
+  try {
+    return await withDb(async (db) => {
+      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
+      bodies.delete(note); index.delete(note);
+      const row = await result<BodyRow | undefined>(bodies.get(tree)), idx = await result<IndexRow | undefined>(index.get(tree));
+      if (row && idx) {
+        const body = without(row.body);
+        if (body.length !== row.body.length) { bodies.put({ ...row, body }); index.put({ ...idx, size: body.length, print: undefined }); }
+      }
       await done(t);
     });
   } catch {
@@ -404,6 +458,8 @@ export async function clearLegacyApiCache(): Promise<void> {
 
 /** Drop everything (sign-out, 401, account switch). */
 export async function clearReadCache(): Promise<void> {
+  newGeneration(); // first, and at once: whatever is on its way belongs to the one before
+  refusedAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
   protectedKeys = new Set();
   try {
@@ -452,13 +508,14 @@ export function isNetworkError(e: unknown): boolean {
  */
 export async function readThrough(key: string, doFetch: () => Promise<Response>): Promise<Response> {
   const offline = typeof navigator !== "undefined" && !navigator.onLine;
+  const mark = cacheMark();
   if (!offline) {
     try {
       const resp = await doFetch();
       if (resp.ok) {
         const body = await resp.text();
         const contentType = resp.headers.get("content-type") ?? "application/json";
-        schedulePut(key, body, contentType);
+        schedulePut(key, body, contentType, mark);
         return new Response(body, { status: resp.status, statusText: resp.statusText, headers: { "content-type": contentType } });
       }
       if (resp.status === 403 || resp.status === 404 || resp.status === 410) void cacheDelete(key);

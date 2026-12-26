@@ -5,6 +5,8 @@
  */
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect as playwright, test, type Page, type Route } from "@playwright/test";
 import { connect, controlled, namedApp, person, signOut, throughHub, until, type Someone } from "./people";
@@ -361,9 +363,79 @@ for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved
     }, [rec.id, how, rec.updatedAt] as const);
     expect(said).toBe(status);
     expect(await copies(ana.page, "Whitebeam.")).toEqual([]);
+    expect(await copies(ana.page, rec.id), "the kept list").toEqual([]); // nor named in the sidebar of an offline start
     await ana.context.close();
   });
 }
+
+type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): Promise<unknown>; listNotes(f: object): Promise<unknown>; getVaultInfo(): Promise<unknown> };
+/** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
+async function onTheWay(ana: Someone, id: string) {
+  let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
+  await ana.context.route("**/api/records**", async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch(); held++; await landing; await r.fulfill({ response: answer }).catch(() => undefined); });
+  const came = ana.page.evaluate((id) => { const c = (window as never as { prismClient: Client }).prismClient, say = (p: Promise<unknown>) => p.then(() => 200, (e: { status?: number }) => e.status); return Promise.all([say(c.getNote(id)), say(c.listTree()), say(c.listNotes({ limit: 5 }))]); }, id);
+  await until("all answered", () => held >= 3); return { land, came };
+}
+
+test("an answer that lands after access ended is kept nowhere, and nothing more is asked for with the old key", async ({ browser }) => {
+  const rec = await api.make("Late/Ended", "Medlar.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.waitForTimeout(1000); const { land, came } = await onTheWay(ana, rec.id);
+  await ana.context.route("**/oauth/token", (r) => r.fulfill({ status: 400, headers: { "access-control-allow-origin": "*" }, json: { error: "invalid_grant" } }));
+  const session = (more: object) => ana.page.evaluate(([k, more]) => localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), ...more })), [KEY, more] as const);
+  await session({ expires: 0 }); await ana.page.evaluate(() => (window as never as { prismClient: Client }).prismClient.getVaultInfo().catch(() => undefined));
+  await expect(ana.page.getByTestId("ended")).toBeVisible();
+  land(); expect(await came).toEqual([401, 401, 401]);
+  await session({ expires: Date.now() + 9e6 });
+  expect(await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).then(() => 200, (e: { status?: number }) => e.status), rec.id)).toBe(401);
+  await sleep(2500); expect(await copies(ana.page)).toEqual([]); // a write waits for an idle moment, two seconds at most
+  await ana.context.close();
+});
+
+test("an answer from before a sign-out is not kept, though the same person is connected again when it lands", async ({ browser }) => {
+  const rec = await api.make("Late/Again", "Quince.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.waitForTimeout(1000); const { land, came } = await onTheWay(ana, rec.id), first = ana.page;
+  const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await connect(other, stack, site, stack.people[0]);
+  land(); await came; await sleep(2500);
+  expect((await copies(first, "Quince.")).filter((k) => k.includes("/notes/"))).toEqual([]);
+  await ana.context.close();
+});
+
+test("a list asked for before the vault refused a page does not bring its name back", async ({ browser }) => {
+  const rec = await api.make("Late/Refused", "Rue.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await until("the list is kept", async () => (await copies(ana.page, rec.id)).length === 1);
+  let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
+  await ana.context.route("**/api/records?**", async (r) => { const answer = await r.fetch(); held++; await landing; await r.fulfill({ response: answer }); });
+  await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, json: {} }));
+  const listed = ana.page.evaluate(() => (window as never as { prismClient: Client }).prismClient.listTree().then(() => 200)); await until("listed", () => held > 0);
+  await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).catch(() => undefined), rec.id);
+  expect(await copies(ana.page, rec.id)).toEqual([]);
+  land(); expect(await listed).toBe(200); await sleep(2500);
+  expect(await copies(ana.page, rec.id)).toEqual([]);
+  await ana.context.close();
+});
+
+test("a vault that answers nothing at all: after a minute the list and the page are shown from this device", async ({ browser }) => {
+  const rec = await api.make("Silent", "Tansy.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, "Tansy."); await until("the list is kept", async () => (await copies(ana.page, rec.id)).some((k) => k.endsWith("|/tree")));
+  let asked = 0; await ana.context.route("**/vault/garden/api/**", () => { asked++; });
+  await ana.context.clock.install(); await ana.reopen(rec.id); await until("asked", () => asked > 1); await sleep(1000);
+  await ana.page.clock.fastForward(61_000);
+  await expect(ana.editor).toContainText("Tansy."); await expect(ana.page.getByRole("tree", { name: "Pages" }).getByRole("button", { name: "Silent", exact: true })).toBeVisible();
+  await ana.context.close();
+});
+
+test("a slow line is not a silent one: an answer that keeps coming is waited for", async ({ browser }) => {
+  const rec = await api.make("Slow", "Yarrow.\n"), ana = await person(browser, stack, site, stack.people[0]), body = JSON.stringify(await api.stored(rec.id));
+  let line: ServerResponse | undefined; const slow = createServer((_, s) => { s.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }); s.write(" "); line = s; });
+  await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
+  await ana.context.clock.install(); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await ana.context.route(`**/api/records/${rec.id}`, (r) => r.continue({ url: `http://127.0.0.1:${(slow.address() as AddressInfo).port}/` }));
+  const said = ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id, { fresh: true }).then((n) => (n as { content: string }).content, (e: Error) => e.message), rec.id);
+  await until("begun", () => !!line);
+  for (const part of [body.slice(0, 9), body.slice(9)]) { await sleep(300); await ana.page.clock.fastForward(50_000); line!.write(part); }
+  line!.end(); expect(await said).toBe("Yarrow.\n");
+  slow.closeAllConnections(); slow.close(); await ana.context.close();
+});
 
 test("only reading from now on: my unsent words are shown to me, with the reason", async ({ browser }) => {
   const rec = await api.make("Held/Read", "Read.\n"), ana = await person(browser, stack, site, stack.people[0]);
@@ -440,7 +512,7 @@ test("history says who: You, an agent by its name, Someone else, Another app; ne
   const panel = ana.page.locator(".prism-context-history"), rows = panel.locator(".prism-context-history-row");
   await expect(rows).toHaveCount(5);
   const said = await rows.allInnerTexts();
-  for (const [i, who] of ["Garden helper", "Another app", "Someone else", "You"].entries()) expect(said[i], `row ${i}`).toContain(`${who} · `);
+  for (const [i, who] of ["Garden helper (app)", "Another app", "Someone else", "You"].entries()) expect(said[i], `row ${i}`).toContain(`${who} · `);
   expect(said[4]).not.toMatch(/You|Someone|Another/); // who made the page is not in its history
   expect(await panel.innerText()).not.toMatch(/key:|[0-9a-f]{8}-|garden-agent/);
   await ana.context.close(); await ben.context.close();
@@ -457,7 +529,22 @@ test("history: an app that calls itself Prism is not taken for me; what I wrote 
   await ana.open(rec.id);
   await ana.page.getByRole("button", { name: "Page actions", exact: true }).click(); await ana.page.getByRole("menuitem", { name: /version history/i }).click();
   const rows = ana.page.locator(".prism-context-history .prism-context-history-row"); await expect(rows).toHaveCount(3);
-  const said = await rows.allInnerTexts(); expect(said[0]).toContain("Prism · "); expect(said[1]).toContain("You · ");
+  const said = await rows.allInnerTexts(); expect(said[0]).toContain("Prism (app) · "); expect(said[1]).toContain("You · ");
+  await ana.context.close();
+});
+
+test("history: an app that calls itself You, or hides that it does, is never taken for me", async ({ browser }) => {
+  const rec = await api.make("Who/You", "0\n"), ana = await person(browser, stack, site, stack.people[0]);
+  for (const [i, name] of ["You", "\u200bYou ", "Someone else"].entries()) {
+    const token = await namedApp(ana, stack, site, name), now = await api.stored(rec.id);
+    expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: `${i + 1}\n`, if_updated_at: now.updatedAt }) })).status).toBe(200);
+  }
+  await ana.open(rec.id); await ana.page.getByRole("button", { name: "Page actions", exact: true }).click();
+  await expect(ana.page.locator(".prism-page-info")).toContainText("Someone else (app)");
+  await ana.page.getByRole("menuitem", { name: /version history/i }).click();
+  const rows = ana.page.locator(".prism-context-history .prism-context-history-row"); await expect(rows).toHaveCount(4);
+  const said = await rows.allInnerTexts();
+  expect(said[0]).toContain("Someone else (app) · "); expect(said[1]).toContain("You (app) · "); expect(said[2]).toContain("You (app) · ");
   await ana.context.close();
 });
 

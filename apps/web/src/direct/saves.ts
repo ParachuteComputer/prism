@@ -7,7 +7,7 @@
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
 import { personOf, readsAll, scope, session } from "./hub";
-import { about, keepPage, readPage as read } from "./offline";
+import { about, hold, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -177,6 +177,7 @@ export function flush(): Promise<void> {
     for (;;) {
       const next = kept(at).waiting.find((w) => !passed.has(w.key));
       if (!next) { if (retry && navigator.onLine) later(); return; }
+      const held = hold();
       let done: (Note & { _merged?: boolean }) | null = null;
       try { done = await deliver(at, next); }
       catch (error) {
@@ -195,7 +196,7 @@ export function flush(): Promise<void> {
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
-      if (done) await keepPage(at.slice(SAVES.length), done);
+      if (done) await keepPage(held, done);
       noteChanged(next.note.id);
     }
   });

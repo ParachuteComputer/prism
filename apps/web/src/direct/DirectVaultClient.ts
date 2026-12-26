@@ -1,7 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { scope, vault } from "./hub";
-import { about, forgetPage, keepPage, onlyThese, pageKey, readOr, readPage } from "./offline";
+import { about, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
 import { kept, park, save, unsent } from "./saves";
@@ -10,8 +10,8 @@ const PAGE = 1000; // the most one list call returns
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
 const seen = new Map<string, Note>();
-/** This device just wrote it. `who`: whose scope it was when the write began, not who is here when it ends. */
-const remember = (who: string, note: Note) => { seen.set(note.id, note); void keepPage(who, note); return note; };
+/** This device just wrote it. `held`: taken when the write began, not when it ends. */
+const remember = (held: Hold, note: Note) => { seen.set(note.id, note); void keepPage(held, note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -73,18 +73,18 @@ const records: VaultClient = {
     seen.set(id, value);
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
-  createNote: async (p) => remember(scope(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
+  createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
     if (options?.expectedScope !== undefined && options.expectedScope !== scope()) throw new VaultRequestError(403, "You are signed in as somebody else now.");
-    const { content, path, metadata } = p, who = scope();
+    const { content, path, metadata } = p, held = hold();
     let note: Note | undefined;
-    if (path !== undefined || metadata !== undefined) note = remember(who, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
+    if (path !== undefined || metadata !== undefined) note = remember(held, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
     if (content !== undefined) {
       const last = seen.get(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
       const rev = p.ifUpdatedAt ?? last.updatedAt!;
       // No text to compare with means "both sides changed everything": it asks, it never overwrites.
       note = await save(last, content, { rev, body: p.baseContent ?? (rev === last.updatedAt ? last.content : "") });
-      if (!(note as { _queued?: boolean })._queued) remember(who, note);
+      if (!(note as { _queued?: boolean })._queued) remember(held, note);
     }
     return note ?? directVaultClient.getNote(id);
   },

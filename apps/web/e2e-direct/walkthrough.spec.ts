@@ -36,7 +36,7 @@ if (process.env.PRISM_SHOTS === "1") {
       await ana.open(plan.id);
       await page.getByRole("button", { name: "Page actions", exact: true }).click(); await page.getByRole("menuitem", { name: /version history/i }).click();
       const history = page.locator(".prism-context-history");
-      for (const who of ["You · ", "Garden helper · ", "Another app · "]) await expect(history).toContainText(who);
+      for (const who of ["You · ", "Garden helper (app) · ", "Another app · "]) await expect(history).toContainText(who);
       await shot(page, "04-history");
       await history.locator("button[class*=text-left], li button").last().click(); await expect(page.getByRole("button", { name: "Restore this version" })).toBeVisible(); await shot(page, "05-version");
       await ana.context.close();

@@ -120,10 +120,11 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
 /** A key good for the next half minute. One tab renews at a time: a refresh token works once. */
 export async function key(refused?: string): Promise<string> {
   const now = session();
+  if (now?.ended) throw new VaultRequestError(401, "Your access ended."); // until connected again; the old key may still open the vault for some minutes
   if (good(now, refused)) return now!.access;
   return navigator.locks.request("prism-direct:key", async () => {
     const s = session();
-    if (!s) throw new VaultRequestError(401, "Signed out.");
+    if (!s || s.ended) throw new VaultRequestError(401, s ? "Your access ended." : "Signed out.");
     return good(s, refused) ? s.access : (await take(s, { grant_type: "refresh_token", refresh_token: s.refresh })).access;
   });
 }
@@ -139,21 +140,48 @@ export async function signOut(): Promise<void> {
   location.assign(location.pathname);
 }
 
-/** One request to the vault, as the signed-in person. No answer at all rejects with fetch's own TypeError. */
-export async function ask(path: string, init: { method?: string; headers?: Record<string, string>; body?: BodyInit; signal?: AbortSignal } = {}): Promise<Response> {
+/** No answer in time: the request may have been done, or not. */
+export const LATE = 504;
+/** The one time limit of every request to the vault: a minute without a word (longer for much to send on a slow line) is
+ *  no answer, and nothing waits behind it for good. `heard` starts the minute again. A race, not only the signal: the hub
+ *  may be the one that is silent. Its renewal is left to end by itself, for a new key it gave would be lost. */
+async function inTime<T>(body: BodyInit | undefined, work: (signal: AbortSignal, heard: () => void) => Promise<T>): Promise<T> {
+  const over = new AbortController(), size = typeof body === "string" ? body.length : body instanceof FormData ? [...body.values()].reduce((n, v) => n + (typeof v === "string" ? v.length : v.size), 0) : 0;
+  let timer: ReturnType<typeof setTimeout> | undefined, late!: (e: Error) => void;
+  const silence = new Promise<never>((_, no) => { late = no; });
+  const wait = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => { late(new VaultRequestError(LATE, "The vault did not answer.")); over.abort(); }, ms); };
+  wait(60_000 + size / 10);
+  try { return await Promise.race([work(over.signal, () => { if (!over.signal.aborted) wait(60_000); }), silence]); } finally { clearTimeout(timer); }
+}
+
+interface Init { method?: string; headers?: Record<string, string>; body?: BodyInit }
+/** As the signed-in person. No answer at all rejects with fetch's own TypeError. */
+async function request(path: string, init: Init, signal: AbortSignal): Promise<Response> {
   const who = scope(); // a call begun by one person never goes out with another's key
   const mine = (token: string) => { if (scope() !== who) throw new VaultRequestError(401, "Signed out."); return token; };
-  const send = (token: string) => fetch(`${vaultUrl()}/api${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } });
+  const send = (token: string) => fetch(`${vaultUrl()}/api${path}`, { ...init, signal, headers: { ...init.headers, authorization: `Bearer ${token}` } });
   const token = mine(await key());
   const r = await send(token);
   return r.status === 401 ? send(mine(await key(token))) : r;
 }
+/** One request whose answer is read elsewhere (a file): the limit is on its beginning. */
+export const ask = (path: string, init: Init = {}): Promise<Response> => inTime(init.body, (signal) => request(path, init, signal));
 
+async function textOf(r: Response, heard: () => void): Promise<string> {
+  const from = r.body?.getReader(), words = new TextDecoder();
+  if (!from) return r.text();
+  let text = "";
+  for (;;) { heard(); const { done, value } = await from.read(); if (done) return text + words.decode(); text += words.decode(value, { stream: true }); }
+}
 /** One call to the vault's record API: JSON in, JSON out, a refusal as an error that carries its status and words. */
-export async function vault<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const form = body instanceof FormData;
-  const r = await ask(path, { method, signal, ...(body === undefined ? {} : form ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
-  const text = await r.text();
-  if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
-  return (text ? JSON.parse(text) : undefined) as T;
+export async function vault<T>(method: string, path: string, json?: unknown): Promise<T> {
+  const who = scope(), form = json instanceof FormData, body = json === undefined || form ? json : JSON.stringify(json);
+  return inTime(body, async (signal, heard) => {
+    const r = await request(path, { method, body, headers: form || body === undefined ? {} : { "content-type": "application/json" } }, signal);
+    const text = await textOf(r, heard);
+    // Read for somebody who is gone, or with access that ended meanwhile: nobody's any more, on screen or on the device.
+    if (method === "GET" && (scope() !== who || session()?.ended)) throw new VaultRequestError(401, "Your access ended.");
+    if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
+    return (text ? JSON.parse(text) : undefined) as T;
+  });
 }

@@ -143,7 +143,7 @@ export function pagesOver(client: Host): Pages {
       if (clash) throw new PagesRequestError(409, "path_conflict", `A page already exists at ${clash.path}.`);
       const moved: MoveResult["moved"] = [];
       for (const s of steps) {
-        try { await vault("PATCH", at(s.id), { path: s.to, force: true }); }
+        try { await about(s.id, "PATCH", "", { path: s.to, force: true }); }
         catch (e) {
           const unclear = noAnswer(e); // the answer was lost, not necessarily the move: look
           if (!unclear || (await client.getNote(s.id, { fresh: true }).catch(() => null))?.path !== s.to) {
@@ -194,7 +194,7 @@ export function pagesOver(client: Host): Pages {
       if (reason) throw new PagesRequestError(403, "protected", reason);
       const when = new Date().toISOString();
       let gone = 0;
-      for (const n of all) try { await vault("PATCH", at(n.id), { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
+      for (const n of all) try { await about(n.id, "PATCH", "", { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
         catch (e) {
           const why = refusal(e);
           throw gone ? new PagesRequestError(503, "partial", `${gone} of ${all.length} pages went to the Trash. ${noAnswer(e) || !(why instanceof Error) ? "Then the vault stopped answering: move this page to Trash again to finish." : `Then: ${why.message}`}`) : why;
@@ -214,7 +214,7 @@ export function pagesOver(client: Host): Pages {
     restoreFromTrash: async (id) => {
       const all = [id, ...group(await trashed(), id)];
       const clear = Object.fromEntries(Object.values(TRASH_META).map((k) => [k, null]));
-      for (const one of all) await words(vault("PATCH", at(one), { tags: { remove: [TRASH_TAG] }, fields: clear, force: true }));
+      for (const one of all) await words(about(one, "PATCH", "", { tags: { remove: [TRASH_TAG] }, fields: clear, force: true }));
       return { restored: all };
     },
     /** The vault's real delete, only for what is in the Trash now. (Its history still keeps the text; erasing that is the vault owner's own command.) */
@@ -237,7 +237,7 @@ export function pagesOver(client: Host): Pages {
     /** A copy names the same files: tie them to it too, and they stay when the first page goes. */
     copyAttachments: async (id) => {
       const page = await live(id), named = new Set([...(page.content + JSON.stringify(page.metadata ?? {})).matchAll(FILE)].map((m) => m[1]!));
-      const mine = new Set((await vault<FileRow[]>("GET", `${at(id)}/attachments`)).map((f) => f.path));
+      const mine = new Set((await about<FileRow[]>(id, "GET", "/attachments")).map((f) => f.path));
       let copied = 0, errors = 0;
       for (const path of named) {
         if (mine.has(path)) continue;

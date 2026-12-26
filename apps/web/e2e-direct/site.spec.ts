@@ -14,5 +14,9 @@ test("the test server refuses an address it can't read and a link out of its fol
   const status = (path: string) => new Promise<number>((ok, no) => { get({ host: "127.0.0.1", port, path }, (r) => { r.resume(); ok(r.statusCode!); }).on("error", no); });
   try {
     for (const [path, want] of [["/direct.html", 200], ["/%ZZ", 400], ["//", 400], ["/%00", 400], ["/out.js", 404], ["/..%2fsite-next/x.js", 404], ["/", 200]] as const) expect(await status(path), path).toBe(want);
+    // Nor is the start page itself, where it answers for missing files.
+    rmSync(join(dir, "direct.html")); symlinkSync(join(next, "x.js"), join(dir, "direct.html"));
+    const lax = await serveSite(dir, { startPage: true });
+    try { expect((await fetch(`${lax.origin}/missing`)).status).toBe(404); } finally { await lax.stop(); }
   } finally { await site.stop(); rmSync(work, { recursive: true, force: true }); }
 });
