@@ -381,7 +381,7 @@ type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): P
 /** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
 async function onTheWay(ana: Someone, id: string) {
   let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
-  await ana.context.route("**/api/records**", async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch(); held++; await landing; await r.fulfill({ response: answer }).catch(() => undefined); });
+  await ana.context.route("**/api/records**", async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch().catch(() => undefined); if (!answer) return; held++; await landing; await r.fulfill({ response: answer }).catch(() => undefined); });
   const came = ana.page.evaluate((id) => { const c = (window as never as { prismClient: Client }).prismClient, say = (p: Promise<unknown>) => p.then(() => 200, (e: { status?: number }) => e.status); return Promise.all([say(c.getNote(id)), say(c.listTree()), say(c.listNotes({ limit: 5 }))]); }, id);
   await until("all answered", () => held >= 3); return { land, came };
 }
@@ -445,6 +445,9 @@ test("an answer from before my save does not take the saved text away again", as
   await ana.page.evaluate(([id, rev]) => (window as never as { prismClient: { updateNote(id: string, p: object): Promise<unknown> } }).prismClient.updateNote(id, { content: "New.\n", ifUpdatedAt: rev, baseContent: "Old.\n" }), [rec.id, (await api.stored(rec.id)).updatedAt] as const);
   land(); await came; await written(ana.page);
   expect((await copies(ana.page, "New.")).filter((k) => k.includes("/notes/"))).toHaveLength(1);
+  // Asked for after the save, the vault's word counts, whatever its date: it may have been put back from a backup.
+  await ana.context.route(`**/api/records/${rec.id}`, async (r) => { const answer = await r.fetch(); await r.fulfill({ response: answer, json: { ...(await answer.json() as object), body: "Put back.\n", updatedAt: "2020-01-01T00:00:00.000Z" } }); });
+  expect(await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).then((n) => (n as { content: string }).content), rec.id)).toBe("Put back.\n");
   await ana.context.close();
 });
 

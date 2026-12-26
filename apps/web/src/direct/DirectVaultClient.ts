@@ -9,10 +9,10 @@ import { kept, park, save, unsent } from "./saves";
 const PAGE = 1000; // the most one list call returns
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
-const seen = new Map<string, Note>();
-const see = (note: Note): Note => { const last = seen.get(note.id); if (last && last.updatedAt! > note.updatedAt!) return last; seen.set(note.id, note); return note; }; // an answer from before a save may land after it
+const seen = new Map<string, Note>(), seenAt = new Map<string, number>();
+const see = (note: Note, asked: number): Note => { const last = seen.get(note.id); if (last && seenAt.get(note.id)! > asked && last.updatedAt! > note.updatedAt!) return last; seen.set(note.id, note); seenAt.set(note.id, Date.now()); return note; }; // an answer from before a save may land after it
 /** This device just wrote it. `held`: taken when the write began, not when it ends. */
-const remember = (held: Hold, note: Note) => { see(note); void keepPage(held, note); return note; };
+const remember = (held: Hold, note: Note) => { see(note, held.mark.at); void keepPage(held, note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -69,8 +69,9 @@ const records: VaultClient = {
   getNote: async (id, options) => {
     const mine = options?.fresh ? null : unsent(id);
     if (mine) return mine;
-    if (options?.fresh) return see(await readPage(id));
-    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(read);
+    const asked = Date.now();
+    if (options?.fresh) return see(await readPage(id), asked);
+    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(read, asked);
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
   createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),

@@ -301,7 +301,7 @@ export async function cachePut(key: string, body: string, contentType: string, m
       if (idx && there === 1 && now === body) {
         cacheStats.compared++;
         if (idx.print === fingerprint(body)) {
-          index.put({ ...idx, at, stored: Math.max(idx.stored ?? 0, stored), asked });
+          index.put({ ...idx, at, stored: Math.min(at, Math.max(idx.stored ?? 0, stored)), asked });
           await done(t);
           cacheStats.unchangedSkips++;
           return;
