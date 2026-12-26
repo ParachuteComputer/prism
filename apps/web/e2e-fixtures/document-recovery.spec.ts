@@ -182,6 +182,27 @@ for (const closed of [false, true]) {
   });
 }
 
+test("the notice about an unsent draft stays when the page only moved on without it", async ({ page }) => {
+  await page.goto(path);
+  await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
+  const editor = page.locator(".tiptap[contenteditable=true]"), footer = page.locator(".document-save-footer");
+  await expect(editor).toBeVisible();
+  await page.evaluate(() => (window as any).prismFixtureControls.rejectWrite = true);
+  await editor.press("ControlOrMeta+End"); await editor.pressSequentially(" ONLY_HERE"); await editor.press("ControlOrMeta+s");
+  await expect(footer).toContainText("It has not been sent.");
+  // Another tab threw the draft away, and somebody changed a field of the page: its text is still the old one.
+  const reads = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((ok) => { const r = indexedDB.open("prism-web", 2); r.onsuccess = () => ok(r.result); });
+    await new Promise<void>((ok) => { const tx = db.transaction("outbox", "readwrite"); tx.objectStore("outbox").clear(); tx.oncomplete = () => ok(); }); db.close();
+    const w = window as any; w.prismFixtureControls.rejectWrite = false;
+    await fetch("/api/notes/field-notes", { method: "PATCH", body: JSON.stringify({ metadata: { mood: "calm" } }) });
+    const before = w.prismFixtureReads.filter((id: string) => id === "field-notes").length; w.prismFixtureInvalidate("field-notes"); return before;
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).prismFixtureReads.filter((id: string) => id === "field-notes").length)).toBeGreaterThan(reads);
+  await page.waitForTimeout(1500);
+  await expect(footer).toContainText("It has not been sent."); await expect(editor).toContainText("ONLY_HERE");
+});
+
 test("a local draft-storage failure keeps the editor's text and never claims it was preserved", async ({ page }) => {
   await page.goto(path);
   await page.evaluate(() => (window as any).prismFixtureUI.getState().openTab("field-notes", "Field notes", "document"));
