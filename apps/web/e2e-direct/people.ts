@@ -14,8 +14,11 @@ const inside = (page: Page, site: Site) => page.evaluate((origin) => location.or
 export async function throughHub(page: Page, stack: Stack, site: Site, who: Person): Promise<void> {
   const has = (q: string) => page.locator(q).count().catch(() => 0);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  /** Whatever else it was sent to gets no password and no press: asked again right before each. */
+  const hubOnly = () => { if (/^https?:/.test(page.url()) && new URL(page.url()).origin !== new URL(stack.hub).origin) throw new Error(`Not the hub: ${new URL(page.url()).origin}`); };
   /** Press, then wait until that page is really gone: a form answered twice waits for boxes that never come back. */
   const press = async (what: Locator) => {
+    hubOnly();
     await page.evaluate(() => { document.documentElement.dataset.answered = "yes"; });
     await what.click();
     await page.waitForFunction(() => !document.documentElement?.dataset.answered);
@@ -23,15 +26,14 @@ export async function throughHub(page: Page, stack: Stack, site: Site, who: Pers
   for (let i = 0; i < 60; i++) {
     await page.waitForLoadState("load").catch(() => undefined);
     if (page.url().startsWith(site.origin)) { if (await inside(page, site)) return; await sleep(250); continue; }
-    // Whatever else it was sent to gets no password and no press.
-    if (/^https?:/.test(page.url()) && new URL(page.url()).origin !== new URL(stack.hub).origin) throw new Error(`Not the hub: ${new URL(page.url()).origin}`);
+    hubOnly();
     if (await has('input[name="new_password"]')) { // an invited person picks their own password first
       const next = randomBytes(12).toString("base64url"), boxes = page.locator('input[type="password"]');
-      await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
+      hubOnly(); await boxes.nth(0).fill(who.password); await boxes.nth(1).fill(next); await boxes.nth(2).fill(next);
       who.password = next;
       await press(button("Change password"));
     } else if (await has('input[name="password"]')) {
-      await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
+      hubOnly(); await page.fill('input[name="username"]', who.name); await page.fill('input[name="password"]', who.password);
       await press(button("Sign in"));
     } else if (await button("Approve").count().catch(() => 0)) await press(button("Approve"));
     else if (await page.getByRole("link", { name: "Sign in", exact: true }).count().catch(() => 0)) await press(page.getByRole("link", { name: "Sign in", exact: true }).first());
