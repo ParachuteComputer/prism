@@ -317,10 +317,10 @@ const clash = async (name: string) => {
 const typeOn = async (text: string) => { await ben.page.locator("dialog").getByRole("button", { name: "Later", exact: true }).click(); await ben.editor.first().locator(":scope > *", { hasText: "Two." }).first().click(); await ben.page.keyboard.press("End"); await ben.page.keyboard.type(text); };
 
 test("22. words typed while an answer is on its way are kept", async () => {
-  const rec = await clash("Garden/During"); let sending = false;
-  await first(ben, async (r) => { sending = true; await sleep(2500); await r.continue(); });
+  const rec = await clash("Garden/During"); let sending = false, land!: () => void; const landing = new Promise<void>((r) => { land = r; });
+  await first(ben, async (r) => { sending = true; await landing; await r.continue(); });
   await ben.page.getByRole("button", { name: "Save page" }).click(); await until("sending", () => sending);
-  await typeOn(" During.");
+  await typeOn(" During."); land(); // before autosave's own turn: a save that meets the page just before the answer asks again (22f)
   await until("every word stored", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo. During.\n"); await open(ben);
 });
 
