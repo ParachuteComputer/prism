@@ -80,7 +80,7 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
     return { ...note, content: mine, updatedAt: base.rev, _queued: true };
   };
   if (before || !navigator.onLine) { const queued = wait(); if (navigator.onLine) void flush(); return queued; }
-  try { return await deliver(at, { key: direct, note, mine, base }); }
+  try { const now = await deliver(at, { key: direct, note, mine, base }); taken(); return now; }
   catch (error) {
     if (error instanceof VaultRequestError && error.status === 409) throw error;
     // No answer, no access, a server fault: the text waits on this device, and says why if it can't go.
@@ -156,6 +156,7 @@ async function askAbout(pages: string[]): Promise<void> {
       if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === page); void flush(); }
       const ids = new Set(refused.as === me ? refused.ids : []);
       if (may === false) ids.add(page); else ids.delete(page);
+      if (session()?.ended) for (const x of left.splice(0)) ids.delete(x); // no use asking about the rest, and no old no counts for them
       refused = { as: me, ids }; listeners.forEach((fn) => fn());
     }
   }));
@@ -166,6 +167,8 @@ async function askAbout(pages: string[]): Promise<void> {
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
 const later = () => { again ??= setTimeout(() => { again = undefined; void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
+/** The vault takes things again: what still waits is due soon. */
+const taken = () => { waits = 0; if (again) { clearTimeout(again); again = undefined; later(); } };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
@@ -190,7 +193,7 @@ export function flush(): Promise<void> {
           continue;
         }
       }
-      waits = 0; if (again) { clearTimeout(again); again = undefined; later(); } // it takes things again: what still waits is due soon
+      taken();
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));

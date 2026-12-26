@@ -301,8 +301,7 @@ test("after a long outage the next small fault is waited out in seconds again", 
   let down = true, tries = 0;
   await ana.context.route("**/api/records/**", (r) => { if (!down || r.request().method() !== "PATCH") return r.fallback(); tries++; return r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, json: {} }); });
   await ana.context.clock.install(); await ana.reopen(); await expect(ana.page.getByTestId("waiting")).toHaveText("1 waiting to send");
-  for (let n = 1; n < 10; n++) { await until("tried", () => tries >= n); await sleep(200); await ana.page.clock.fastForward(301_000); }
-  await until("tried", () => tries >= 10); await sleep(200); down = false; await ana.page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await until("tried often", async () => { await ana.page.clock.fastForward(301_000); return tries >= 10; }, 60_000); down = false; await ana.page.evaluate(() => window.dispatchEvent(new Event("online")));
   await until("sent", async () => (await api.stored(one.id)).body === "One. More.\n"); await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
   down = true;
   await ana.page.evaluate(async (id) => { const c = (window as never as { prismClient: { getNote(id: string): Promise<{ updatedAt: string }>; updateNote(id: string, p: object): Promise<unknown> } }).prismClient; await c.updateNote(id, { content: "Two. More.\n", ifUpdatedAt: (await c.getNote(id)).updatedAt }); }, two.id);
@@ -327,8 +326,9 @@ test("deleting for good with no answer: it says it may have been done", async ({
   const rec = await api.make("Hang/Trash", "Trash.\n"), ana = await person(browser, stack, site, stack.people[0]);
   await ana.context.clock.install(); await ana.reopen();
   await ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id), rec.id);
-  let silent = 0; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
-  const said = ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
+  let silent = 0, down = true; await ana.context.route(`**/api/records/${rec.id}**`, (r) => { if (down) return r.fulfill({ status: 503, headers: { "access-control-allow-origin": "*" }, json: {} }); if (r.request().method() === "DELETE") silent++; else return r.fallback(); });
+  const press = () => ana.page.evaluate((id) => (window as never as { prismClient: { deleteFromTrash(id: string): Promise<unknown> } }).prismClient.deleteFromTrash(id).then(() => "done", (e: Error) => e.message), rec.id);
+  expect(await press()).toContain("Nothing was changed"); down = false; const said = press();
   await until("asked", () => silent === 1); await ana.page.clock.fastForward(61_000);
   expect(await said).toContain("It may have been done");
   await ana.context.close();

@@ -36,7 +36,7 @@ function refusal(e: unknown): unknown {
   if (e.status === 404) return new PagesRequestError(404, "not_found", "This page was deleted.");
   if (e.status === 401 || e.status === 403) return new PagesRequestError(e.status, "forbidden", "You don’t have permission to change this page.");
   if (e.status === 413) return new PagesRequestError(413, "too_large", "These pages are too much for one request to the vault.");
-  return new PagesRequestError(e.status, "vault", noAnswer(e) ? "The vault gave no clear answer. It may have been done: look in the page list before you try again." : "The vault did not take this change.");
+  return new PagesRequestError(e.status, "vault", noAnswer(e) ? "The vault gave no clear answer. It may have been done: look among the pages and in the Trash before you try again." : "The vault did not take this change.");
 }
 const words = async <T,>(work: Promise<T>): Promise<T> => { try { return await work; } catch (e) { throw refusal(e); } };
 
@@ -60,7 +60,9 @@ const plans = new Map<string, Plan>();
 const COPY_KEEPS = new Set(["title", "prism_order", "prism_visibility", "prism_creator", "prism_template_tags", "prism_template_props"]);
 
 export function pagesOver(client: Host): Pages {
-  const live = async (id: string): Promise<Note> => words(client.getNote(id, { fresh: true }));
+  const now = (id: string): Promise<Note> => words(client.getNote(id, { fresh: true }));
+  /** The first look, before anything is written. */
+  const live = (id: string): Promise<Note> => client.getNote(id, { fresh: true }).catch((e) => { throw e instanceof VaultRequestError && noAnswer(e) ? new PagesRequestError(e.status, "vault", "The vault did not answer. Nothing was changed.") : refusal(e); });
   /** The pages trashed together with `id`. */
   const group = (rows: Note[], id: string) => rows.filter((r) => r.id !== id && r.metadata?.[TRASH_META.root] === id).map((r) => r.id);
   const trashed = async () => (await client.listNotes({ tag: TRASH_TAG, limit: ALL, lean: true })).filter(isTrashed);
@@ -165,7 +167,7 @@ export function pagesOver(client: Host): Pages {
       catch (e) {
         // Our own ids are taken: the first answer was lost, the copy is there.
         if (!said(e, "id_conflict")) { if (e instanceof VaultRequestError && e.status < 500) plans.delete(requestId); throw refusal(e); }
-        await live(p.root.id);
+        await now(p.root.id);
       }
       plans.delete(requestId);
       const pending: string[] = [];
