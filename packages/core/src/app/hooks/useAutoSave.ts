@@ -335,7 +335,11 @@ export function useAutoSave(
       saved: () => (wroteRef.current ? lastContentRef.current : null),
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
-      rebase: (updatedAt) => { baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false; },
+      rebase: (updatedAt) => {
+        baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false;
+        // What waited behind a refused draft may have been sent now: once nothing of this page is left on the device, all is well again.
+        if (refusedRef.current) void client.hasPendingWritesFor?.(noteId).then((left) => { if (!left && refusedRef.current) { refusedRef.current = heldRef.current = false; setSaveError(null); } }, () => undefined);
+      },
       mergedAt: () => mergedAtRef.current,
       unsent: () => pendingRef.current || inFlight.current !== null,
       ...(applyRef.current ? { apply: (body: string) => applyRef.current!(body) } : {}),
@@ -348,7 +352,7 @@ export function useAutoSave(
       set.delete(handle);
       if (set.size === 0) pendingSaves.delete(noteId);
     };
-  }, [noteId, doSave, getContent]);
+  }, [noteId, doSave, getContent, client]);
 
   // Cleanup timer on unmount; flush if pending
   useEffect(() => {

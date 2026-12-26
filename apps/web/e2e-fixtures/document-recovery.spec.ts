@@ -168,6 +168,17 @@ for (const closed of [false, true]) {
       await expect(page.locator(".document-save-footer")).not.toContainText(/Saved \d/);
     }
     expect(await page.evaluate(() => (window as any).sends)).toBe(1);
+    if (closed) return;
+    // Access is back and the draft is applied: both go out, and the page no longer says they haven't.
+    await page.clock.resume();
+    await page.evaluate(async ({ id, body }) => {
+      (window as any).prismFixtureControls.rejectWrite = false;
+      const now = await (await fetch("/api/notes/field-notes")).json(), modulePath = "/src/offline/outbox.ts";
+      await (await import(/* @vite-ignore */ modulePath)).resolveConflict(id, body, now.updatedAt);
+    }, (await drafts(page))[0]);
+    await expect.poll(async () => (await drafts(page)).length).toBe(0);
+    expect(await page.evaluate(async () => (await (await fetch("/api/notes/field-notes")).json()).content)).toContain("FIRST_WORDS LATER_WORDS");
+    await expect(page.locator(".document-save-footer")).not.toContainText("It has not been sent.");
   });
 }
 
