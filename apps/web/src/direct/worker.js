@@ -39,13 +39,12 @@ const NOTE = "prism-direct", RAN = "/version-that-ran";
 /** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
   // The version just before stays: a tab may have begun with it a moment ago, and ask for its files yet (`before`).
-  try {
-    const others = (await ours()).filter((k) => k !== CACHE), note = await caches.open(NOTE);
-    const ran = (await (await note.match(RAN))?.text()) ?? others.at(-1);
-    // Not while a still newer one is filling its own, or has: the last to start tidies up.
-    for (const k of others) if (k !== ran && !self.registration.installing && !self.registration.waiting) await caches.delete(k);
-    await note.put(RAN, new Response(CACHE));
-  } catch { /* a full device: tidied next time */ }
+  const others = (await ours()).filter((k) => k !== CACHE);
+  const ran = await caches.open(NOTE).then((c) => c.match(RAN)).then((r) => r?.text()).catch(() => undefined) ?? others.at(-1);
+  // Not while a still newer one is filling its own, or has: the last to start tidies up.
+  for (const k of others) if (k !== ran && !self.registration.installing && !self.registration.waiting) await caches.delete(k);
+  // No room for the note? Then none: an old one would name the wrong version.
+  await caches.open(NOTE).then((c) => c.put(RAN, new Response(CACHE))).catch(() => caches.delete(NOTE)).catch(() => undefined);
   await self.clients.claim();
 })()));
 self.addEventListener("message", (e) => {
