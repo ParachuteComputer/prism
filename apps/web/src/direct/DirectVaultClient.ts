@@ -71,7 +71,7 @@ const records: VaultClient = {
     if (mine) return mine;
     const asked = Date.now();
     if (options?.fresh) return see(await readPage(id), asked);
-    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(read, asked);
+    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(read, kept ? 0 : asked); // a kept copy is no news
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
   createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),

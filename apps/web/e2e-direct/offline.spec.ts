@@ -381,7 +381,7 @@ type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): P
 /** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
 async function onTheWay(ana: Someone, id: string) {
   let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
-  await ana.context.route("**/api/records**", async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch().catch(() => undefined); if (!answer) return; held++; await landing; await r.fulfill({ response: answer }).catch(() => undefined); });
+  await ana.context.route("**/api/records**", async (r) => { if (r.request().method() !== "GET") return r.fallback(); const answer = await r.fetch().catch(() => undefined); if (!answer) return r.abort().catch(() => undefined); held++; await landing; await r.fulfill({ response: answer }).catch(() => undefined); });
   const came = ana.page.evaluate((id) => { const c = (window as never as { prismClient: Client }).prismClient, say = (p: Promise<unknown>) => p.then(() => 200, (e: { status?: number }) => e.status); return Promise.all([say(c.getNote(id)), say(c.listTree()), say(c.listNotes({ limit: 5 }))]); }, id);
   await until("all answered", () => held >= 3); return { land, came };
 }
@@ -472,9 +472,12 @@ test("a save is what is kept: over an answer still waiting to be stored, and eve
   const save = (id: string, body: string, was: string) => ana.page.evaluate(([id, content, baseContent]) => (window as never as Writing).prismClient.getNote(id!, { fresh: true }).then((n) => (window as never as Writing).prismClient.updateNote(id!, { content, baseContent, ifUpdatedAt: (n as { updatedAt: string }).updatedAt })), [id, body, was]);
   await ana.page.evaluate(() => { const put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (...a) { if ((a[0] as { body?: string }).body?.includes("New too.")) throw new DOMException("full", "QuotaExceededError"); return put.apply(this, a); }; });
   await save(full.id, "New too.\n", "Old too.\n"); await until("the older text is not kept as if it were the page", async () => (await copies(ana.page, "Old too.")).length === 0);
+  const seen = await api.make("Late/Seen", "Seen.\n"), read = (o?: object) => ana.page.evaluate(([id, o]) => (window as never as Writing).prismClient.getNote(id as string, o as object).then((n) => (n as { content: string }).content), [seen.id, o] as const);
+  await read(); await until("kept", async () => (await copies(ana.page, "Seen.")).length > 0);
   await ana.page.evaluate(() => { window.requestIdleCallback = () => 0; });
+  await api.write(seen, "Seen since.\n"); expect(await read({ fresh: true })).toBe("Seen since.\n");
   await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), rec.id); await save(rec.id, "New.\n", "Old.\n"); await until("kept", async () => (await copies(ana.page, "New.")).length > 0);
-  await ana.offline(true);
+  await ana.offline(true); expect(await read()).toBe("Seen since.\n"); // the copy on the device is older than what this tab has
   expect(await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content), rec.id)).toBe("New.\n");
   await ana.context.close();
 });

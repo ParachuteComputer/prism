@@ -286,7 +286,7 @@ export async function cachePut(key: string, body: string, contentType: string, m
       const idx = await result<IndexRow | undefined>(index.get(key));
       const asked = isTreeKey(key) ? mark.at : undefined;
       if (asked && idx?.asked && idx.asked > asked && idx.asked <= Date.now()) return;
-      if (revision && idx && (idx.stored ?? idx.at) > mark.at) {
+      if (revision && idx && (idx.stored ?? idx.at) > mark.at && (idx.stored ?? idx.at) <= Date.now()) {
         const row = await result<BodyRow | undefined>(bodies.get(key));
         if (row && revision(row.body) > revision(body)) return;
       }
@@ -461,7 +461,7 @@ export async function reconcileCachedNotes(scopePrefix: string, visibleIds: Set<
   try {
     return await withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
-      const rows = await result<IndexRow[]>(t.objectStore("index").getAll()), since = new Set(rows.filter((r) => (r.stored ?? r.at) >= askedAt).map((r) => r.key));
+      const rows = await result<IndexRow[]>(t.objectStore("index").getAll()), since = new Set(rows.filter((r) => (r.stored ?? r.at) >= askedAt && (r.stored ?? r.at) <= Date.now()).map((r) => r.key));
       const mine = rows.map((r) => r.key).filter((k) => k.startsWith(scopePrefix + "|"));
       const revoked = mine.filter((k) => {
         const m = k.slice(scopePrefix.length + 1).match(/^\/notes\/([^/?]+)/);
