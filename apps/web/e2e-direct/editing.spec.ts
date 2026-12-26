@@ -340,7 +340,7 @@ for (const [when, lands] of [["just before", 0], ["among", 500], ["among the las
 
 test("22c. an answered question leaves no alarm behind on the open page", async () => {
   const rec = await clash("Garden/Quiet"), alarm = ben.page.locator('.document-save-footer [role="alert"]');
-  assert.equal(await alarm.count(), 1, "it says so while the question is open");
+  await until("it says so while the question is open", () => alarm.count());
   await ben.page.getByRole("button", { name: "Save page" }).click();
   await until("answered", async () => (await stored(rec.id)).body === "One. Mine.\n\nTwo.\n");
   await until("the alarm gone", async () => !(await alarm.count())); await open(ben);

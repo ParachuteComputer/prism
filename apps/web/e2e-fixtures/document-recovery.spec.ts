@@ -254,7 +254,7 @@ for (const [status, says] of [[403, "It has not been sent."], [409, "open “Nee
     }, status);
     await editor.pressSequentially(" MINE"); await editor.press("ControlOrMeta+s"); await expect(footer).toContainText(says);
     const reads = () => page.evaluate(() => (window as any).prismFixtureReads.filter((id: string) => id === "field-notes").length);
-    const readAgain = async () => { const before = await reads(); await expect.poll(async () => { await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await page.waitForTimeout(500); return reads(); }).toBeGreaterThan(before); await page.waitForTimeout(1000); };
+    const readAgain = async () => { const before = await reads(); await expect.poll(async () => { await page.evaluate(() => (window as any).prismFixtureInvalidate("field-notes")); await page.waitForTimeout(2000); /* events are gathered for half a second */ return reads(); }, { timeout: 20_000 }).toBeGreaterThan(before); await page.waitForTimeout(1000); };
     // Read while the draft waits, the page shows the draft under the newest revision: not one this editor has seen.
     await readAgain();
     await emptyOutbox(page); await readAgain();

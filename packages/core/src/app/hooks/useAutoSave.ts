@@ -316,7 +316,8 @@ export function useAutoSave(
      * its base stays where it is until the device holds nothing of this page and the server itself answers with this
      * editor's own last words. Then they have been sent after all, and all is well again.
      */
-    const draftWaits = () => refusedRef.current || parkedRef.current;
+    // (A Markdown host reads no question back as the page, and settles its questions itself.)
+    const draftWaits = () => refusedRef.current || (parkedRef.current && !client.pageFormat);
     const sentAfterAll = async () => {
       const allSent = async () => client.scope?.() === sourceScope && (await client.hasPendingWritesFor?.(noteId)) === false;
       if (!(await allSent())) return;
