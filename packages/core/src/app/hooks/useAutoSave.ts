@@ -35,7 +35,7 @@ interface PendingSaveHandle {
   /** The stored content of that revision, as the server holds it (what it mounted from / last saved). */
   baseContent: () => string | null;
   /** The same content now has a newer revision (a metadata / path / tag write): build on that one. */
-  rebase: (updatedAt: string, content: string) => void;
+  rebase: (updatedAt: string) => void;
   /** The revision this editor's last save produced together with somebody else's edit: any older copy lacks its words. */
   mergedAt: () => string | null;
   /** Typed, or being sent, and not yet stored or parked. */
@@ -100,7 +100,7 @@ export function remoteAdoption(noteId: string, remote: { content: string; update
     if (h.baseContent() !== remote.content && h.saved() !== remote.content) continue;
     same++;
     const at = h.base();
-    if (remote.updatedAt && (at === null || newer(remote.updatedAt, at))) h.rebase(remote.updatedAt, remote.content);
+    if (remote.updatedAt && (at === null || newer(remote.updatedAt, at))) h.rebase(remote.updatedAt);
   }
   if (same === handles.length) return "own";
   // Strictly newer than EVERY editor's base, or it is not news (H3: never an older copy).
@@ -311,6 +311,22 @@ export function useAutoSave(
   retryRef.current = saveNow;
 
   useEffect(() => {
+    /**
+     * After a refusal the page may be read back as the DRAFT, under a revision whose text this editor never saw:
+     * its base stays where it is until the device holds nothing of this page and the server itself answers with this
+     * editor's own last words. Then they have been sent after all, and all is well again.
+     */
+    const sentAfterAll = async () => {
+      if (client.scope?.() !== sourceScope || (await client.hasPendingWritesFor?.(noteId)) !== false) return;
+      const now = await client.getNote(noteId, { fresh: true });
+      if (!refusedRef.current || client.scope?.() !== sourceScope || now.content !== lastContentRef.current) return;
+      baseRef.current = { id: noteId, base: now.updatedAt ?? baseRef.current.base, content: now.content };
+      refusedRef.current = heldRef.current = queuedRef.current = false;
+      wroteRef.current = true;
+      if (!pendingRef.current && !inFlight.current) touchedRef.current = false;
+      setSaveError(null);
+      if (client.pageFormat) settledListeners.forEach((fn) => fn());
+    };
     const handle: PendingSaveHandle = {
       flush: async () => {
         if (timerRef.current) clearTimeout(timerRef.current);
@@ -337,11 +353,9 @@ export function useAutoSave(
       saved: () => (wroteRef.current || refusedRef.current ? lastContentRef.current : null),
       base: () => baseRef.current.base,
       baseContent: () => baseRef.current.content,
-      rebase: (updatedAt, content) => {
-        baseRef.current = { ...baseRef.current, base: updatedAt, content }; queuedRef.current = false;
-        // What waited behind a refused draft has been sent once the page holds what this editor shows, and the device, for the same person, none.
-        const sent = () => refusedRef.current && content === getContent() && client.scope?.() === sourceScope;
-        if (sent()) void client.hasPendingWritesFor?.(noteId).then((left) => { if (!left && sent()) { refusedRef.current = heldRef.current = false; if (!pendingRef.current) touchedRef.current = false; setSaveError(null); } }, () => undefined);
+      rebase: (updatedAt) => {
+        if (refusedRef.current) { void sentAfterAll().catch(() => undefined); return; }
+        baseRef.current = { ...baseRef.current, base: updatedAt }; queuedRef.current = false;
       },
       mergedAt: () => mergedAtRef.current,
       unsent: () => pendingRef.current || inFlight.current !== null,
