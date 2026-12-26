@@ -185,9 +185,12 @@ jobs:
       - run: npm ci
       - name: Get the pinned Parachute
         run: |
-          # From the commit, not the file: a link there is only its text. 42 bytes: the id, its line end, and one too many.
-          pin="$(git cat-file blob HEAD:apps/web/e2e-direct/parachute-core.ref | head -c 42)"
-          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "parachute-core.ref must hold one full commit id"; exit 1; }
+          # From the commit, not the file: a link there is only its text. The shell drops line ends and
+          # NULs from what it reads, so git compares the whole file: the id and one line end, nothing else.
+          file=HEAD:apps/web/e2e-direct/parachute-core.ref
+          pin="$(git cat-file blob "$file" | head -c 40)"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] && [ "$(echo "$pin" | git hash-object --stdin)" = "$(git rev-parse "$file")" ] \
+            || { echo "parachute-core.ref must hold one full commit id and nothing else"; exit 1; }
           core="$RUNNER_TEMP/parachute-core"
           git init -q "$core" && cd "$core"
           git fetch -q --depth 1 https://github.com/ParachuteComputer/parachute-core "$pin"
