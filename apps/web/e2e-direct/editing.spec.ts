@@ -433,19 +433,42 @@ test("22i. signing out takes along what is typed while its own last save is unde
   assert.equal((await stored(rec.id)).body, "One. Mine. More.\n\nTwo.\n"); await her.context.close();
 });
 
+/** Every text Ben's open page shows from now on, in order. */
+const watch = async () => {
+  await ben.page.evaluate(() => { const seen: string[] = ((window as never as { seen: string[] }).seen = []); const look = () => { const now = document.querySelector<HTMLElement>(".prose-editor")?.innerText.replace(/\n+/g, "|"); if (now && seen.at(-1) !== now) seen.push(now); }; look(); new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+  return async () => (await ben.page.evaluate(() => (window as never as { seen: string[] }).seen)).map((t) => t.replace(/\|$/, ""));
+};
+
 test("22j. a page that moved on while newer words met a second question never goes back to its older text on screen", async () => {
   const rec = await clash("Garden/Moved on"); let sends = 0; const go: Array<() => void> = [];
   await patches(ben, async (r) => { if (++sends <= 2) await new Promise<void>((ok) => go.push(ok)); await r.continue(); });
   await ben.page.getByRole("button", { name: "Save page" }).click(); await until("the answer is sent", () => sends === 1);
   await typeOn(""); await endOf("One."); await ben.page.keyboard.type(" More.");
-  await ben.editor.first().evaluate((el) => { const seen: string[] = ((window as never as { seen: string[] }).seen = []); const look = () => { const now = (el as HTMLElement).innerText.replace(/\n+/g, "|"); if (seen.at(-1) !== now) seen.push(now); }; look(); new MutationObserver(look).observe(el, { childList: true, subtree: true, characterData: true }); });
+  const seen = await watch();
   go[0]!(); await until("the newer words are sent", () => sends === 2);
   const now = await stored(rec.id); assert.equal(now.body, "One. Mine.\n\nTwo.\n");
   assert.equal((await call("PATCH", `/records/${rec.id}`, { body: "One. Later.\n\nTwo.\n", if_updated_at: now.updatedAt })).status, 200); go[1]!();
   await until("the page as it is now", async () => (await ben.editor.first().innerText()).startsWith("One. Later."));
-  const seen = await ben.page.evaluate(() => (window as never as { seen: string[] }).seen);
-  assert.deepEqual(seen.map((t) => t.replace(/\|$/, "")), ["One. Mine. More.|Two.", "One. Later.|Two."]);
+  assert.deepEqual(await seen(), ["One. Mine. More.|Two.", "One. Later.|Two."]);
   assert.deepEqual(await asked(rec.id), ["One. Mine. More.\n\nTwo.\n"]); await open(ben);
+  await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep theirs").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("no question left", async () => !(await ben.page.getByTestId("needs-review").count()));
+});
+
+test("22k. …nor when that second question comes while the page is slowly being read", async () => {
+  const rec = await clash("Garden/Slow read"); let slow = false, held = 0, asks = 0, moved = false; const go: Array<() => void> = [], free = [0, 1].map(() => new Promise<void>((ok) => { go.push(ok); }));
+  await ben.page.route("**/api/records/*", async (r) => {
+    if (r.request().method() === "PATCH") { slow = ++asks === 1; return r.continue(); }
+    if (!slow || !r.request().url().includes(rec.id)) return r.continue();
+    held++; const wait = free[moved ? 1 : 0], was = await r.fetch(); await wait; await r.fulfill({ response: was }).catch(() => undefined); // the page as it was when it was asked for
+  });
+  await ben.page.getByRole("button", { name: "Save page" }).click(); await until("being read", () => held);
+  const now = await stored(rec.id); assert.equal(now.body, "One. Mine.\n\nTwo.\n"); await sleep(500); moved = true; // what the page hears of this from the vault itself comes last
+  assert.equal((await call("PATCH", `/records/${rec.id}`, { body: "One. Later.\n\nTwo.\n", if_updated_at: now.updatedAt })).status, 200);
+  await endOf("One."); await ben.page.keyboard.type(" More."); const seen = await watch();
+  await until("autosave asked about the newer words", async () => JSON.stringify(await asked(rec.id)) === JSON.stringify(["One. Mine. More.\n\nTwo.\n"])); await sleep(300); go[0]!();
+  await until("the page as it is now", async () => (await ben.editor.first().innerText()).startsWith("One. Later."));
+  assert.deepEqual(await seen(), ["One. Mine. More.|Two.", "One. Later.|Two."]); go[1]!(); await open(ben);
   await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep theirs").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
   await until("no question left", async () => !(await ben.page.getByTestId("needs-review").count()));
 });
