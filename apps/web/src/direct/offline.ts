@@ -53,7 +53,8 @@ export function startOffline(): void {
   window.addEventListener("storage", () => {
     const was = at; at = scope();
     if (at === was) return;
-    if (!at) void clearReadCache(); else if (was) void cacheDeleteScope(was); // whoever is here now may be reading already
+    // All of it, with the lists beside the pages (calendar, searches). At worst whoever is here now reads a page once more.
+    if (!at || was) void clearReadCache();
   });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && at && scope() === at) void flushPendingCacheWrites(); }); // a phone may end the app now
 }

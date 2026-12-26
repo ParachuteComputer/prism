@@ -221,8 +221,11 @@ test("held to some types: words about a page the vault still shows me go out, th
   await ana.reopen(mine.id); await expect(ana.editor).toContainText("Mine. More.");
   const again = ana.page.getByTestId("other-access"); await expect(again).toContainText("1 unsent change");
   expect(await ana.page.locator("body").innerText()).not.toContain("Rowan");
-  await again.getByRole("button", { name: "Discard" }).click(); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
-  await expect(again).toHaveCount(0); expect(await onDevice(ana.page)).not.toContain("Rowan");
+  // The vault said no to one more only after I was asked about one: that one stays.
+  await waits(ana, { ...gone, id: `${gone.id.slice(0, -1)}_`, path: "Held/Later", body: "" }, "Later refused.\n", "k3", "");
+  await again.getByRole("button", { name: "Discard" }).click(); await expect(ana.page.getByRole("alertdialog")).toContainText("Discard 1 change?"); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
+  await until("gone", async () => !(await onDevice(ana.page)).includes("Rowan")); expect(await onDevice(ana.page)).toContain("Later refused.");
+  await again.getByRole("button", { name: "Discard" }).click(); await ana.page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click(); await expect(again).toHaveCount(0);
   expect((await api.stored(gone.id)).body).toBe("Rowan.\n"); expect(ana.errors).toEqual([]);
   await ana.context.close();
 });

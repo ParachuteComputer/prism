@@ -27,11 +27,11 @@ function coreDir(): string {
 }
 
 /** The hub's own address, in front of the port it listens on: a wire that can be cut. */
-async function wire(to: number) {
+async function wire(to: () => number) {
   const open = new Set<Socket>(); let gone = false, saves = 0;
   const server = createServer((from) => {
     if (gone) { from.destroy(); return; }
-    const on = connect(to, "127.0.0.1");
+    const on = connect(to(), "127.0.0.1");
     from.on("data", (d) => { if (d.toString("latin1").startsWith("PATCH /")) saves++; });
     for (const [a, b] of [[from, on], [on, from]] as const) { open.add(a); a.on("error", () => b.destroy()); a.on("close", () => { open.delete(a); b.destroy(); }); a.pipe(b); }
   });
@@ -44,8 +44,8 @@ export async function startParachute(again = true): Promise<Stack> {
   const core = coreDir(), work = mkdtempSync(join(tmpdir(), "prism-direct-run."));
   const home = join(work, "home"), ph = join(work, "parachute");
   mkdirSync(home); mkdirSync(ph);
-  const ports = [await freePort(), await freePort()] as const;
-  const front = await wire(ports[0]), hub = `http://127.0.0.1:${front.port}`, vaultOrigin = `http://127.0.0.1:${ports[1]}`;
+  const front = await wire(() => ports[0]), ports = [await freePort(), await freePort()] as const;
+  const hub = `http://127.0.0.1:${front.port}`, vaultOrigin = `http://127.0.0.1:${ports[1]}`;
   const bun = realpathSync(process.env.BUN ?? execFileSync("bash", ["-lc", "command -v bun"]).toString().trim());
   const env = { PATH: `${dirname(bun)}:/usr/bin:/bin`, HOME: home, PARACHUTE_HOME: ph, PARACHUTE_HUB_ORIGIN: hub, PARACHUTE_OFFLINE: "1", TMPDIR: work };
   const bin = join(core, "packages/cli/bin/parachute");

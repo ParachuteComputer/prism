@@ -113,15 +113,16 @@ const elsewhere = () => { const me = scope(); return me ? parkedHere().filter((p
 export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0);
 /** The pages of theirs the vault said I may not read. No answer, or none yet, is not a no. */
 let refused = { as: "", ids: new Set<string>() };
-const isRefused = (w: { note: Note }) => refused.as === scope() && refused.ids.has(w.note.id);
-/** How many of them can be let go. */
-export const discardable = () => elsewhere().reduce((n, p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return n + [...waiting, ...reviews].filter(isRefused).length; }, 0);
-/** Asked once more first: the vault may let me read them by now. False: it gave no answer, and nothing is gone. */
-export async function dropOtherAccess(): Promise<boolean> {
+const nameOf = (from: string, w: { key: string; mine: string }) => JSON.stringify([from, w.key, w.mine]);
+/** Those that can be let go, each by its place, key and text. */
+export const discardable = (): string[] => elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return refused.as === scope() ? [...waiting, ...reviews].filter((w) => refused.ids.has(w.note.id)).map((w) => nameOf(p.scope, w)) : []; });
+/** Asked once more first: the vault may let me read them by now, and then they are sent. Only what the person agreed to goes. How many went. */
+export async function dropOtherAccess(agreed: string[]): Promise<number> {
   await gather();
-  const any = discardable() > 0;
-  if (any) for (const p of elsewhere()) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !isRefused(w)), reviews: k.reviews.filter((r) => !isRefused(r)) }));
-  return any || !elsewhere().length;
+  const go = new Set(discardable().filter((n) => agreed.includes(n)));
+  for (const p of go.size ? elsewhere() : []) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !go.has(nameOf(p.scope, w))), reviews: k.reviews.filter((r) => !go.has(nameOf(p.scope, r))) }));
+  void flush();
+  return go.size;
 }
 /** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
 function join(from: string, may: (id: string) => boolean): void {

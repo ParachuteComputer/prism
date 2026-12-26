@@ -39,9 +39,13 @@ const NOTE = "prism-direct", RAN = "/version-that-ran";
 /** It takes over when no page of the version before is open (the browser's own rule), or when the only one asks before it shows anything. */
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
   // The version just before stays: a tab may have begun with it a moment ago, and ask for its files yet (`before`).
-  const note = await caches.open(NOTE), ran = await (await note.match(RAN))?.text();
-  if (!self.registration.installing) for (const k of await ours()) if (k !== CACHE && k !== ran) await caches.delete(k);
-  await note.put(RAN, new Response(CACHE));
+  try {
+    const others = (await ours()).filter((k) => k !== CACHE), note = await caches.open(NOTE);
+    const ran = (await (await note.match(RAN))?.text()) ?? others.at(-1);
+    // Not while a still newer one is filling its own, or has: the last to start tidies up.
+    for (const k of others) if (k !== ran && !self.registration.installing && !self.registration.waiting) await caches.delete(k);
+    await note.put(RAN, new Response(CACHE));
+  } catch { /* a full device: tidied next time */ }
   await self.clients.claim();
 })()));
 self.addEventListener("message", (e) => {
