@@ -175,7 +175,7 @@ export function writerName(w: WriterInfo): string | null {
 /** A short line for page info ("Last edited by You" / "by the agent"). */
 export function lastEditedBy(w: WriterInfo): string | null {
   const who = writerName(w);
-  if (w.kind === "agent") return who ? `${who} (agent)` : w.source ? `an agent (${w.source})` : "the agent";
+  if (w.kind === "agent") return who ? (who.endsWith(" (agent)") ? who : `${who} (agent)`) : w.source ? `an agent (${w.source})` : "the agent";
   if (w.kind === "external") return w.source ? `an agent or sync (${w.source})` : "an agent or sync";
   if (w.kind === "accepted-suggestion") return who ? `${who} (accepted a suggestion)` : null;
   return who;
