@@ -185,7 +185,8 @@ jobs:
       - run: npm ci
       - name: Get the pinned Parachute
         run: |
-          pin="$(cat apps/web/e2e-direct/parachute-core.ref)"
+          # From the commit, not the file: a link there is only its text. 42 bytes: the id, its line end, and one too many.
+          pin="$(git cat-file blob HEAD:apps/web/e2e-direct/parachute-core.ref | head -c 42)"
           [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "parachute-core.ref must hold one full commit id"; exit 1; }
           core="$RUNNER_TEMP/parachute-core"
           git init -q "$core" && cd "$core"
