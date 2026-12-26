@@ -307,7 +307,8 @@ export function useAutoSave(
     const handle: PendingSaveHandle = {
       flush: async () => {
         if (timerRef.current) clearTimeout(timerRef.current);
-        if (pendingRef.current || inFlight.current) await doSave();
+        // Until nothing typed is left unsent: typing may go on while a save is under way, also one kept for review.
+        while (pendingRef.current || inFlight.current) await doSave().catch((error: unknown) => { if (!behindRef.current) throw error; });
       },
       discard: () => {
         if (timerRef.current) clearTimeout(timerRef.current);
