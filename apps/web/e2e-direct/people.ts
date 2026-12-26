@@ -39,7 +39,7 @@ async function answerHub(page: Page, hub: string, client: string, boxes: Array<[
 
   const context = page.context(), others = context.pages().filter((p) => p !== page);
   for (const p of others) if ((await p.opener()) === page && !within(p.url(), client)) throw new Error("Not the hub: a window it opened");
-  const by = await page.opener(); if (by && !within(by.url(), client)) throw new Error("Not the hub: the window that opened it can listen");
+  if (await page.opener()) throw new Error("Not the hub: the window that opened it can listen");
   // The walk has moved on when the browser has loaded the next page: not when this one says so.
   let moved!: () => void, left = false; const gone = new Promise<void>((ok) => { moved = () => { left = true; ok(); }; });
   const guard = async (route: Route) => {
