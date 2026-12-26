@@ -194,8 +194,9 @@ export function useAutoSave(
   const mergedAtRef = useRef<string | null>(null);
   const doSave = useCallback(async () => {
     const settled = () => { if (client.pageFormat && !queuedRef.current) settledListeners.forEach((fn) => fn()); };
-    if (inFlight.current) {
-      const failed = await inFlight.current.then(() => null, (error: unknown) => ({ error }));
+    for (let sending = inFlight.current; sending; sending = inFlight.current) {
+      const failed = await sending.then(() => null, (error: unknown) => ({ error }));
+      if (inFlight.current) continue; // somebody else who waited is sending the newer words: they count too
       if (failed && !behindRef.current) throw failed.error;
       if (!pendingRef.current) return;
     }
