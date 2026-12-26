@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { expect as playwright, test, type Page } from "@playwright/test";
+import { expect as playwright, test, type Page, type Route } from "@playwright/test";
 import { connect, controlled, namedApp, person, signOut, throughHub, until, type Someone } from "./people";
 import { jwt } from "./scripted";
 import { BUILT, serveSite, type Site } from "./site";
@@ -239,25 +239,47 @@ test("one page the vault never answers for holds up nothing else: my other words
   await ana.page.goto(`${site.origin}/theme-boot.js`); // no app here that could send them before the vault falls silent
   await waits(ana, stuck, "Stuck. More.\n", "k1", ""); await waits(ana, then, "Then. More.\n", "k2", ""); await waits(ana, now, "Now. More.\n", "k3", GRANT);
   await heldTo(ana, { scope: "vault:garden:read vault:garden:write", permissions: { grant: "g1" } });
-  await ana.context.route(`**/api/records/${stuck.id}**`, () => undefined); // never answered
-  await ana.reopen();
-  await until("sent", async () => (await api.stored(now.id)).body === "Now. More.\n", 15_000);
-  await until("those from before too", async () => (await api.stored(then.id)).body === "Then. More.\n", 15_000);
+  let answer = false; const asked: Route[] = [];
+  await ana.context.route(`**/api/records/${stuck.id}**`, (r) => (answer ? r.fallback() : void asked.push(r)));
+  await ana.context.clock.install(); await ana.reopen();
+  await until("sent", async () => (await api.stored(now.id)).body === "Now. More.\n");
+  await until("those from before too", async () => (await api.stored(then.id)).body === "Then. More.\n");
   await expect(ana.page.getByTestId("other-access")).toContainText("1 unsent change");
   expect((await api.stored(stuck.id)).body).toBe("Stuck.\n"); expect(await onDevice(ana.page)).toContain("Stuck. More.");
+  // Asked for once, however often the connection comes back meanwhile; and a late answer is an answer.
+  for (let i = 0; i < 5; i++) await ana.page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await sleep(300); expect(asked).toHaveLength(1);
+  await ana.page.clock.fastForward(25_000); answer = true; await asked[0]!.fallback();
+  await until("the late one", async () => (await api.stored(stuck.id)).body === "Stuck. More.\n");
+  await expect(ana.page.getByTestId("other-access")).toHaveCount(0);
   await ana.context.close();
 });
 
-for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404]] as const) {
+test("a save the vault never answers: after a minute the others go out, and it is sent again", async ({ browser }) => {
+  const stuck = await api.make("Hang/Stuck", "Stuck.\n"), next = await api.make("Hang/Next", "Next.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`);
+  await waits(ana, stuck, "Stuck. More.\n", "k1", ""); await waits(ana, next, "Next. More.\n", "k2", "");
+  let silent = 0;
+  await ana.context.route(`**/api/records/${stuck.id}**`, (r) => (r.request().method() === "PATCH" && !silent++ ? undefined : r.fallback()));
+  await ana.context.clock.install(); await ana.reopen();
+  await until("asked", () => silent === 1); await expect(ana.page.getByTestId("waiting")).toHaveText("2 waiting to send");
+  await ana.page.clock.fastForward(61_000);
+  await until("the next one sent", async () => (await api.stored(next.id)).body === "Next. More.\n");
+  await ana.page.clock.fastForward(10_000);
+  await until("sent again", async () => (await api.stored(stuck.id)).body === "Stuck. More.\n");
+  await ana.context.close();
+});
+
+for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404], ["asked for its history", 403]] as const) {
   test(`a page the vault refuses (${status}) when it is ${how} is not kept for reading either`, async ({ browser }) => {
     const rec = await api.make(`Refused/${how} ${status}`, "Whitebeam.\n"), ana = await person(browser, stack, site, stack.people[0]);
     await readable(ana, rec.id, "Whitebeam."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
     expect(await copies(ana.page, "Whitebeam.")).toHaveLength(1);
     await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.fulfill({ status, headers: { "access-control-allow-origin": "*" }, json: {} }));
-    const said = await ana.page.evaluate(([id, saving, rev]) => {
-      const c = (window as never as { prismClient: { getNote(id: string, o: object): Promise<unknown>; updateNote(id: string, p: object): Promise<unknown> } }).prismClient;
-      return (saving ? c.updateNote(id!, { metadata: { icon: "x" }, ifUpdatedAt: rev }) : c.getNote(id!, { fresh: true })).then(() => 200, (e: { status?: number }) => e.status);
-    }, [rec.id, how === "saved" ? "yes" : "", rec.updatedAt] as const);
+    const said = await ana.page.evaluate(([id, how, rev]) => {
+      const c = (window as never as { prismClient: { getNote(id: string, o: object): Promise<unknown>; updateNote(id: string, p: object): Promise<unknown>; listNoteVersions(id: string): Promise<unknown> } }).prismClient;
+      return (how === "saved" ? c.updateNote(id, { metadata: { icon: "x" }, ifUpdatedAt: rev }) : how === "read afresh" ? c.getNote(id, { fresh: true }) : c.listNoteVersions(id)).then(() => 200, (e: { status?: number }) => e.status);
+    }, [rec.id, how, rec.updatedAt] as const);
     expect(said).toBe(status);
     expect(await copies(ana.page, "Whitebeam.")).toEqual([]);
     await ana.context.close();
@@ -348,6 +370,8 @@ test("history says who: You, an agent by its name, Someone else, Another app; ne
 test("history: an app that calls itself Prism is not taken for me; what I wrote before connecting again still is", async ({ browser }) => {
   const rec = await api.make("Who/Posing", "Start.\n"), ana = await person(browser, stack, site, stack.people[0]), token = await namedApp(ana, stack, site, "Prism");
   await ana.open(rec.id); await ana.type("Start.", " ana"); await until("saved", async () => (await api.stored(rec.id)).body === "Start. ana\n");
+  // Connected with the version before, which kept no such list; this one starts, and I sign out.
+  await ana.page.goto(`${site.origin}/theme-boot.js`); await ana.page.evaluate(() => localStorage.removeItem("prism-direct:keys")); await ana.reopen();
   await signOut(ana.page); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); await connect(ana.page, stack, site, stack.people[0]); // a new key, the same person here
   const now = await api.stored(rec.id);
   expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: "Start. ana posing\n", if_updated_at: now.updatedAt }) })).status).toBe(200);

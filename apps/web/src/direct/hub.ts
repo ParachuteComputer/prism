@@ -16,7 +16,7 @@ export const session = () => get<Session>(localStorage, SESSION);
 export const lastPlace = () => get<{ hub: string; vault: string }>(localStorage, LAST);
 /** The names this app had at hubs, on this device: each sign-in makes a new one. No secret, and no other app can take one. */
 export const ownKey = (clientId: string) => { const s = session(); return !!s && (clientId === s.clientId || (get<string[]>(localStorage, MINE) ?? []).includes(`${s.hub} ${clientId}`)); };
-function remember(s: Session): void {
+export function remember(s: Session): void {
   const all = get<string[]>(localStorage, MINE) ?? [], it = `${s.hub} ${s.clientId}`;
   try { if (!all.includes(it)) localStorage.setItem(MINE, JSON.stringify([...all, it].slice(-100))); } catch { /* full: older versions then name the app */ }
 }
@@ -140,7 +140,7 @@ export async function signOut(): Promise<void> {
 }
 
 /** One request to the vault, as the signed-in person. No answer at all rejects with fetch's own TypeError. */
-export async function ask(path: string, init: { method?: string; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<Response> {
+export async function ask(path: string, init: { method?: string; headers?: Record<string, string>; body?: BodyInit; signal?: AbortSignal } = {}): Promise<Response> {
   const who = scope(); // a call begun by one person never goes out with another's key
   const mine = (token: string) => { if (scope() !== who) throw new VaultRequestError(401, "Signed out."); return token; };
   const send = (token: string) => fetch(`${vaultUrl()}/api${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } });
@@ -150,9 +150,9 @@ export async function ask(path: string, init: { method?: string; headers?: Recor
 }
 
 /** One call to the vault's record API: JSON in, JSON out, a refusal as an error that carries its status and words. */
-export async function vault<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function vault<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
-  const r = await ask(path, { method, ...(body === undefined ? {} : form ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+  const r = await ask(path, { method, signal, ...(body === undefined ? {} : form ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
   const text = await r.text();
   if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
   return (text ? JSON.parse(text) : undefined) as T;

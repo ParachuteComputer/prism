@@ -7,7 +7,6 @@ import { toNote, type Rec } from "./records";
 import { kept, park, save, unsent } from "./saves";
 
 const PAGE = 1000; // the most one list call returns
-const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
 /** What each page looked like when last read: the base for editors that don't name their own. */
 const seen = new Map<string, Note>();
@@ -35,7 +34,7 @@ type LinkItem = { id?: string; relationship: string; fields?: unknown };
 async function linksOf(id: string, direction: "out" | "in"): Promise<VaultLink[]> {
   const out: VaultLink[] = [];
   for (let offset: number | undefined = 0; offset !== undefined;) {
-    const r: { links?: { items: LinkItem[]; next_offset?: number } } = await vault("GET", `${at(id)}${query({ include_body: false, include_links: JSON.stringify({ direction, limit: 100, offset }) })}`);
+    const r: { links?: { items: LinkItem[]; next_offset?: number } } = await about(id, "GET", query({ include_body: false, include_links: JSON.stringify({ direction, limit: 100, offset }) }));
     for (const l of r.links?.items ?? []) if (l.id) out.push({ sourceId: direction === "out" ? id : l.id, targetId: direction === "out" ? l.id : id, relationship: l.relationship, metadata: l.fields });
     offset = r.links?.next_offset;
   }
@@ -97,7 +96,7 @@ const records: VaultClient = {
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
   hasPendingWritesFor: async (id) => [...kept().waiting, ...kept().reviews].some((w) => w.note.id === id),
-  deleteNote: async (id) => { const who = scope(); await vault("DELETE", at(id)); await forgetPage(who, id); },
+  deleteNote: async (id) => { const who = scope(); await about(id, "DELETE"); await forgetPage(who, id); },
   search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
   getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().map((t) => ({ tag: t.name, count: t.count })),

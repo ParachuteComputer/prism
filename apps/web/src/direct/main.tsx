@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 import { AccountProvider, App, InvalidationSourceProvider, acceptVaultFiles, PlatformProvider, runWithoutPrismServer, VaultClientProvider, initializeSettings, setServerFetch, useAgentChatStore, type InitialTab } from "@prism/core/shell";
 import { directVaultClient } from "./DirectVaultClient";
 import { installExternalImageProxy } from "../native/externalImages";
-import { ask, finishSignIn, hubName, lastPlace, placeOf, scope, session, signIn } from "./hub";
+import { ask, finishSignIn, hubName, lastPlace, placeOf, remember, scope, session, signIn } from "./hub";
 import { liveSource } from "./live";
 import { startOffline } from "./offline";
 import { flush, gather, parkedHere } from "./saves";
@@ -62,6 +62,7 @@ async function start() {
   const me = session();
   startOffline();
   if (!me) { root.render(<SignIn problem={problem} />); return; }
+  remember(me); // connected with a version that did not yet
   const send = () => { void gather(); void flush(); };
   send(); // brought together before the first page is drawn; and not left waiting for the live socket, which a network may block
   initializeSettings();

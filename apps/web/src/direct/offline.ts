@@ -9,7 +9,7 @@ import { cacheDelete, cacheDeleteScope, cachePut, clearReadCache, flushPendingCa
 import { scope, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
-const JSON_TYPE = "application/json", GONE = [403, 404, 410];
+const JSON_TYPE = "application/json", GONE = [403, 404, 410], LATE = 408;
 export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
@@ -20,6 +20,7 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
     const r = await readThrough(`${at}|${path}`, async () => {
       try { live = { value: await ask() }; }
       catch (e) {
+        if (e instanceof VaultRequestError && e.status === LATE) throw new TypeError(e.message); // as good as no network
         if (!(e instanceof VaultRequestError) || !GONE.includes(e.status)) throw e;
         refused = e; return new Response(null, { status: e.status });
       }
@@ -34,15 +35,18 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
   } finally { if (scope() !== at) await cacheDeleteScope(at); }
 }
 
-/** One question to the vault about one page. A refusal takes this device's copy of it along, whoever asked and why. */
-export async function about<T>(id: string, method: "GET" | "PATCH", query = "", body?: unknown): Promise<T> {
-  const at = scope();
-  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
+/** One question to the vault about one page. A refusal takes this device's copy of it along, whoever asked and why.
+ *  No answer in a minute (longer for a long text on a slow line) is none: nothing waits behind it for good. */
+export async function about<T>(id: string, method: "GET" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
+  const at = scope(), over = new AbortController();
+  const late = setTimeout(() => over.abort(), 60_000 + (JSON.stringify(body)?.length ?? 0) / 10);
+  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body, over.signal); }
   catch (e) {
+    if (over.signal.aborted) throw new VaultRequestError(LATE, "The vault did not answer.");
     // A save refused with 403 says nothing about reading.
     if (e instanceof VaultRequestError && (method === "GET" ? GONE : GONE.slice(1)).includes(e.status)) await forgetPage(at, id);
     throw e;
-  }
+  } finally { clearTimeout(late); }
 }
 export const readPage = async (id: string) => toNote(await about<Rec>(id, "GET"));
 

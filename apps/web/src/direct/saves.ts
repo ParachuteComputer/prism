@@ -113,14 +113,17 @@ export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0
 /** The pages of theirs the vault said I may not read. No answer, or none yet, is not a no. */
 let refused = { as: "", ids: new Set<string>() };
 const nameOf = (from: string, w: { key: string; mine: string }) => JSON.stringify([from, w.key, w.mine]);
+const theirs = () => elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => ({ name: nameOf(p.scope, w), id: w.note.id })); });
 /** Those that can be let go, each by its place, key and text. */
-export const discardable = (): string[] => elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return refused.as === scope() ? [...waiting, ...reviews].filter((w) => refused.ids.has(w.note.id)).map((w) => nameOf(p.scope, w)) : []; });
+export const discardable = (): string[] => (refused.as === scope() ? theirs().filter((w) => refused.ids.has(w.id)).map((w) => w.name) : []);
 /** Asked once more first: the vault may let me read them by now, and then they are sent. Only what the person agreed to goes. How many of those stayed. */
 export async function dropOtherAccess(agreed: string[]): Promise<number> {
-  await gather();
+  if (readsAll()) await gather();
+  else await askAbout(theirs().filter((w) => agreed.includes(w.name)).map((w) => w.id));
   const go = new Set(discardable().filter((n) => agreed.includes(n)));
   for (const p of go.size ? elsewhere() : []) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !go.has(nameOf(p.scope, w))), reviews: k.reviews.filter((r) => !go.has(nameOf(p.scope, r))) }));
-  const here = elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => nameOf(p.scope, w)); });
+  void flush(); void gather(); // and about any that came since
+  const here = theirs().map((w) => w.name);
   return new Set(agreed.filter((n) => here.includes(n))).size;
 }
 /** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
@@ -132,19 +135,27 @@ function join(from: string, may: (id: string) => boolean): void {
   const left = <T extends { key: string; mine: string; note: Note }>(all: T[], gone: T[]) => all.filter((a) => !(may(a.note.id) && gone.some((g) => g.key === a.key && g.mine === a.mine)));
   keep(from, (k) => ({ waiting: left(k.waiting, more.waiting), reviews: left(k.reviews, more.reviews) }));
 }
+let asking: { as: string; done: Promise<void> } | undefined;
 /** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read
- *  each. Every page for itself, and sent as soon as it is mine: one that gets no answer holds up nothing else. */
-export async function gather(): Promise<void> {
-  const me = scope();
-  if (readsAll()) for (const p of elsewhere()) join(SAVES + p.scope, () => true);
-  else await Promise.all([...new Set(elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => w.note.id); }))].map(async (id) => {
-    const late = new Promise<null>((r) => setTimeout(() => r(null), 20_000)); // no answer
-    const may = await Promise.race([read(id).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)), late]);
-    if (scope() !== me) return;
-    if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === id); void flush(); }
-    const ids = new Set(refused.as === me ? refused.ids : []);
-    if (may === false) ids.add(id); else ids.delete(id);
-    refused = { as: me, ids }; listeners.forEach((fn) => fn());
+ *  each. While that is under way, asking again is the same asking. */
+export function gather(): Promise<void> {
+  const as = scope();
+  if (readsAll()) { for (const p of elsewhere()) join(SAVES + p.scope, () => true); listeners.forEach((fn) => fn()); return Promise.resolve(); }
+  if (asking?.as !== as) { const one = { as, done: askAbout(theirs().map((w) => w.id)).finally(() => { if (asking === one) asking = undefined; }) }; asking = one; }
+  return asking!.done;
+}
+/** Three at a time, so the rest of the app keeps connections to the vault. Each is sent as soon as it is mine: one that gets no answer holds up none of the others. */
+async function askAbout(pages: string[]): Promise<void> {
+  const me = scope(), left = [...new Set(pages)];
+  await Promise.all([0, 1, 2].map(async () => {
+    for (let id = left.shift(); id !== undefined; id = left.shift()) {
+      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)); // null: no answer
+      if (scope() !== me) return;
+      if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === page); void flush(); }
+      const ids = new Set(refused.as === me ? refused.ids : []);
+      if (may === false) ids.add(page); else ids.delete(page);
+      refused = { as: me, ids }; listeners.forEach((fn) => fn());
+    }
   }));
   listeners.forEach((fn) => fn()); // nothing left to ask about is news too
 }

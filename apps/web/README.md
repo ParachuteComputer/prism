@@ -11,7 +11,7 @@ PARACHUTE_CORE=<parachute-core checkout, 0.9.1+, `bun install` done> \
   npm run test:direct -w @prism/web   # real browser, real throwaway hub and vault
 ```
 
-`npm run demo:direct -w @prism/web` starts the same throwaway vault for you to try by hand.
+`npm run demo:direct -w @prism/web` (with `PARACHUTE_CORE` too) starts the same throwaway vault for you to try by hand.
 `BUN=<path>` and `CHROMIUM=<path>` choose the programs; `VITE_PRISM_SOURCE_URL` at build time is the
 "Source code" link (AGPL §13: name yours if you serve a changed copy).
 
@@ -27,13 +27,13 @@ Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgroun
 | `pages.ts` | history and restore, move, duplicate, Trash, files |
 | `saves.ts`, `SavesPanel.tsx` | offline edits, paragraph merge, "Needs review", access that ended |
 | `live.ts` | the vault's live socket |
-| `offline.ts` | the page list and every page read, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection |
+| `offline.ts` | the page list and the pages read last, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection; the time limit on a page's requests |
 | `worker.js`, `update.ts` | the service worker that keeps the app's own files, and how a new version starts |
 | `writers.ts` | who wrote a version, in words |
 
-**Without a network** the app opens, shows the pages read on this device, and takes edits to them; they go out when the
-connection is back. Not there offline: pages never opened here, pictures and files, search, history, and making, moving
-or trashing a page.
+**Without a network** the app opens, shows the pages read on this device (the last 300 or so), and takes edits to their text; they go out when the
+connection is back. Not there offline: pages never opened here, pictures and files, search, history, changing a title, tags or
+properties, and making, moving or trashing a page.
 
 - **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
   access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page goes when
@@ -57,10 +57,11 @@ or trashing a page.
 ## The web app with a Prism Server
 
 A static, installable **PWA** that mounts the same `@prism/core` UI as the Tauri
-desktop app and talks directly to a Parachute vault over HTTP. Edit your vault
+desktop app and talks to a Prism Server, which holds the vault's key. Edit your vault
 from any browser (mobile included); share read-only note links.
 
-There is **no backend to run** — the browser talks straight to the vault. The
+The parts below about a vault URL and token in the browser are from before the server and out of date;
+`docs/engineering/reference.md` is current. The
 desktop-only features (AI agent, Gmail, Calendar, Matrix, Notion, GitHub sync)
 degrade gracefully; this build covers the vault-native core: editor, wikilinks,
 graph, dashboards, search, and full note CRUD.

@@ -14,6 +14,7 @@ import {
   type TrashListing,
 } from "@prism/core/pages";
 import { session, vault } from "./hub";
+import { about } from "./offline";
 import { toNote, type Rec } from "./records";
 import { kept } from "./saves";
 import { writer, writers, type Stamp } from "./writers";
@@ -101,13 +102,13 @@ export function pagesOver(client: Host): Pages {
     // ── history ───────────────────────────────────────────────────────────────
     listNoteVersions: async (id, { limit = 50, offset = 0 } = {}) => {
       // A row is the page before a change, stamped by whoever made that change: who wrote a row stands on the one before it. So one more.
-      const size = Math.min(199, limit), page = await vault<{ versions: Row[]; total: number }>("GET", `${at(id)}/versions?limit=${size + 1}&offset=${offset}`);
+      const size = Math.min(199, limit), page = await about<{ versions: Row[]; total: number }>(id, "GET", `/versions?limit=${size + 1}&offset=${offset}`);
       const names = await writers(page.versions.map((v) => v.via));
       return { versions: page.versions.slice(0, size).map((v, i) => ({ ...version(v), writer: writer(page.versions[i + 1], names) })), total: page.total };
     },
     /** Who wrote the page as it is now. (Comments and shares need a Prism Server.) */
     getPageActivity: async (id) => {
-      const r = await vault<Rec & { lastUpdatedBy?: string; lastUpdatedVia?: string }>("GET", `${at(id)}?include_body=false`);
+      const r = await about<Rec & { lastUpdatedBy?: string; lastUpdatedVia?: string }>(id, "GET", "?include_body=false");
       return { comments: [], shares: [], sharesVisible: false, lastEditor: writer({ actor: r.lastUpdatedBy, via: r.lastUpdatedVia }, await writers([r.lastUpdatedVia])), createdAt: r.createdAt, updatedAt: r.updatedAt ?? null };
     },
     getNoteVersion: async (id, ix) => version(await vault<Row>("GET", `${at(id)}/versions/${ix}`)),
