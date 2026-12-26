@@ -379,6 +379,30 @@ test("22e. a word whose box went away before it ended holds no answer up", async
   await until("the page goes on", async () => !(await alarm.count())); await open(ben);
 });
 
+/** Ben's side of every question about a page, as this device keeps it. */
+const asked = (id: string) => ben.page.evaluate((id) => Object.entries(localStorage).filter(([k]) => k.startsWith("prism-direct:saves:")).flatMap(([, v]) => (JSON.parse(v) as { reviews: Array<{ note: { id: string }; mine: string }> }).reviews.filter((r) => r.note.id === id).map((r) => r.mine)), id);
+const endOf = async (text: string) => { await ben.editor.first().locator(":scope > *", { hasText: text }).first().click(); await ben.page.keyboard.press("End"); };
+
+test("22f. a letter typed while the words before it are on their way to a second question is in that question", async () => {
+  const rec = await clash("Garden/Second"); let sends = 0; const go: Array<() => void> = [];
+  await patches(ben, async (r) => { if (++sends <= 2) await new Promise<void>((ok) => go.push(ok)); await r.continue(); });
+  await ben.page.getByRole("button", { name: "Save page" }).click(); await until("the answer is sent", () => sends === 1);
+  await typeOn(""); await endOf("One."); await ben.page.keyboard.type(" a");
+  go[0]!(); await until("the words after it are sent", () => sends === 2); await ben.page.keyboard.type("b"); go[1]!();
+  await until("the whole text asked about", async () => JSON.stringify(await asked(rec.id)) === JSON.stringify(["One. Mine. ab\n\nTwo.\n"]));
+  await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep mine").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("stored", async () => (await stored(rec.id)).body === "One. Mine. ab\n\nTwo.\n"); await open(ben);
+});
+
+test("22g. words typed during a slow save that ends in a question are in that question", async () => {
+  const rec = await make("Garden/Slow", "One.\n\nTwo.\n"); await ben.open(rec.id); let sending = false;
+  await first(ben, async (r) => { sending = true; await call("PATCH", `/records/${rec.id}`, { body: "One. Theirs.\n\nTwo.\n", if_updated_at: rec.updatedAt }); await sleep(4000); await r.continue(); }); // longer than autosave waits
+  await ben.type("One.", " Mine."); await until("sending", () => sending); await ben.page.keyboard.type(" More.");
+  await until("the whole text asked about", async () => JSON.stringify(await asked(rec.id)) === JSON.stringify(["One. Mine. More.\n\nTwo.\n"])); await open(ben);
+  await ben.page.getByTestId("needs-review").click(); await ben.page.getByLabel("Keep mine").check(); await ben.page.getByRole("button", { name: "Save page" }).click();
+  await until("stored", async () => (await stored(rec.id)).body === "One. Mine. More.\n\nTwo.\n");
+});
+
 test("23. letting my side go doesn't take newer words with it", async () => {
   const rec = await clash("Garden/LetGo");
   await first(ben, (r) => answer(r, 413)); await ben.page.getByRole("button", { name: "Save page" }).click();
