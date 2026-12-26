@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import type { Browser, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
+import { createHash, randomBytes } from "node:crypto";
+import type { Browser, BrowserContext, ConsoleMessage, Locator, Page, Request, Route } from "@playwright/test";
 import type { Site } from "./site";
 import { sleep, type Person, type Stack } from "./stack";
 
@@ -95,10 +95,26 @@ export async function throughHub(page: Page, stack: Stack, site: Site, who: Pers
  *  thrown; a fetch whose failure the app doesn't handle still counts, as an unhandled rejection. */
 const CANCELLED = /^Fetch API cannot load http: \/\S+ due to access control checks\.$/;
 
+const NO_NET = "test:no-network";
+/** Playwright's WebKit opens no page at all while "offline", not even one a worker answers. There the wires are
+ *  cut instead, and the pages are told what a phone tells them. (That cuts everybody off: one browser at a time.) */
+export async function network(context: BrowserContext, yes: boolean, ...wires: Array<{ cut(yes: boolean): void }>): Promise<void> {
+  if (context.browser()!.browserType().name() !== "webkit") return context.setOffline(!yes);
+  for (const w of wires) w.cut(!yes);
+  for (const page of context.pages()) await page.evaluate(([k, on]) => { if (on) localStorage.removeItem(k); else localStorage.setItem(k, "1"); window.dispatchEvent(new Event(on ? "online" : "offline")); }, [NO_NET, yes] as const);
+}
+/** The worker has the app's files and answers for this page. */
+export const controlled = (page: Page) => page.waitForFunction(() => !!navigator.serviceWorker.controller, undefined, { timeout: 60_000 });
+
+/** Who has typed their password at a hub already: a hub takes only a few sign-ins a minute, so the next browser starts with that. */
+const atHub = new WeakMap<Person, Awaited<ReturnType<BrowserContext["cookies"]>>>();
+
 export type Someone = Awaited<ReturnType<typeof person>>;
-/** A person in their own browser, signed in, with every request it makes on record. */
-export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }) {
-  const context = await browser.newContext({ viewport }), page = await context.newPage();
+/** A person in their own browser, signed in, with every request it makes on record. Without the app's worker unless
+ *  a test is about it: in WebKit no request of a page that has one can be held or answered by a test. */
+export async function person(browser: Browser, stack: Stack, site: Site, who: Person, viewport = { width: 1200, height: 800 }, { worker = false } = {}) {
+  site.cut(false); stack.cut(false); // the test before may have ended without a network
+  const context = await browser.newContext({ viewport, serviceWorkers: worker ? "allow" : "block" }), page = await context.newPage();
   const requests: string[] = [], errors: string[] = [];
   context.on("request", (r) => requests.push(`${r.method()} ${r.url().split("?")[0]}`));
   page.on("websocket", (w) => requests.push(`WS ${w.url().split("?")[0]}`));
@@ -111,17 +127,35 @@ export async function person(browser: Browser, stack: Stack, site: Site, who: Pe
     addEventListener("unhandledrejection", (e) => tell(`unhandled: ${String(e.reason)}`));
   });
   page.on("pageerror", (e) => { if (!CANCELLED.test(String(e))) errors.push(String(e)); });
+  if (worker && browser.browserType().name() === "webkit") await context.addInitScript((k) => Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => !localStorage.getItem(k) }), NO_NET);
+  await context.addCookies(atHub.get(who) ?? []);
   await connect(page, stack, site, who);
+  atHub.set(who, await context.cookies(stack.hub));
   const id = await page.evaluate(() => (JSON.parse(localStorage.getItem("prism-direct:session")!) as { user: string }).user);
   const editor = page.locator(".prose-editor");
-  return {
-    who, id, context, page, requests, errors, editor,
-    open: async (record: string) => { await page.goto(`${site.origin}/#page=${record}`); await page.reload(); await editor.waitFor(); await sleep(1500); },
+  const me = {
+    who, id, context, worker, page, requests, errors, editor,
+    open: async (record: string) => { await me.page.goto(`${site.origin}/#page=${record}`); await me.page.reload(); await me.editor.waitFor(); await sleep(1500); },
+    /** Close the tab, and open the app again, at a page or not, in a new one. */
+    reopen: async (record?: string) => { const next = await context.newPage(); await me.page.close(); me.page = next; me.editor = next.locator(".prose-editor"); await next.goto(`${site.origin}/${record ? `#page=${record}` : ""}`); },
     /** Click at the end of a paragraph and type. */
-    type: async (paragraph: string, text: string) => { await editor.locator(":scope > *", { hasText: paragraph }).first().click(); await page.keyboard.press("End"); await page.keyboard.type(text, { delay: 15 }); },
-    text: async () => (await editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
-    offline: (yes: boolean) => context.setOffline(yes),
+    type: async (paragraph: string, text: string) => { await me.editor.locator(":scope > *", { hasText: paragraph }).first().click(); await me.page.keyboard.press("End"); await me.page.keyboard.type(text, { delay: 15 }); },
+    text: async () => (await me.editor.innerText()).replace(/\n{2,}/g, "\n").trim(),
+    offline: (yes: boolean) => (worker ? network(context, !yes, site, stack) : context.setOffline(yes)),
   };
+  return me;
+}
+
+/** A program that asks for access under a name of its own, as an AI app does: registered, approved by the person, its own key. */
+export async function namedApp(ana: Someone, stack: Stack, site: Site, name: string): Promise<string> {
+  const redirect = `${site.origin}/helper`, verifier = randomBytes(32).toString("base64url");
+  const { client_id } = await (await fetch(`${stack.hub}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) })).json() as { client_id: string };
+  const page = await ana.context.newPage();
+  await page.goto(`${stack.hub}/oauth/authorize?${new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", scope: "vault:garden:read vault:garden:write", state: "s", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") })}`);
+  // The hub asks nothing for a name this person has approved before.
+  if (!page.url().startsWith(`${redirect}?`)) await answerHub(page, stack.hub, site.origin, [], page.getByRole("button", { name: "Approve", exact: true })); await page.waitForURL(`${redirect}?**`);
+  const code = new URL(page.url()).searchParams.get("code")!; await page.close();
+  return ((await (await fetch(`${stack.hub}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id, grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }) })).json()) as { access_token: string }).access_token;
 }
 
 /** Out through the account menu at the foot of the sidebar. */

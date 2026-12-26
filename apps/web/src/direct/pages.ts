@@ -14,13 +14,14 @@ import {
   type TrashListing,
 } from "@prism/core/pages";
 import { session, vault } from "./hub";
+import { about } from "./offline";
 import { toNote, type Rec } from "./records";
 import { kept } from "./saves";
+import { writer, writers, type Stamp } from "./writers";
 
 type Host = Pick<VaultClient, "getNote" | "listTree" | "listNotes" | "deleteNote">;
-type Pages = Required<Pick<VaultClient, "listNoteVersions" | "getNoteVersion" | "restoreNoteVersion" | "movePage" | "duplicatePage" | "trashPage" | "listTrash" | "restoreFromTrash" | "deleteFromTrash" | "uploadAttachment" | "copyAttachments">>;
+type Pages = Required<Pick<VaultClient, "listNoteVersions" | "getNoteVersion" | "restoreNoteVersion" | "movePage" | "duplicatePage" | "trashPage" | "listTrash" | "restoreFromTrash" | "deleteFromTrash" | "uploadAttachment" | "copyAttachments" | "getPageActivity">>;
 
-const at = (id: string) => `/records/${encodeURIComponent(id)}`;
 const ALL = 50_000, BATCH = 500; // the most one batch create takes
 /** The vault's own machine word for a refusal (`vault` puts the answer into the message). */
 const said = (e: unknown, word: string) => e instanceof VaultRequestError && e.message.includes(`"${word}"`);
@@ -34,7 +35,7 @@ function refusal(e: unknown): unknown {
   if (e.status === 404) return new PagesRequestError(404, "not_found", "This page was deleted.");
   if (e.status === 401 || e.status === 403) return new PagesRequestError(e.status, "forbidden", "You don’t have permission to change this page.");
   if (e.status === 413) return new PagesRequestError(413, "too_large", "These pages are too much for one request to the vault.");
-  return new PagesRequestError(e.status, "vault", "The vault did not take this change.");
+  return new PagesRequestError(e.status, "vault", noAnswer(e) ? "The vault gave no clear answer. It may have been done: look among the pages and in the Trash before you try again." : "The vault did not take this change.");
 }
 const words = async <T,>(work: Promise<T>): Promise<T> => { try { return await work; } catch (e) { throw refusal(e); } };
 
@@ -58,7 +59,9 @@ const plans = new Map<string, Plan>();
 const COPY_KEEPS = new Set(["title", "prism_order", "prism_visibility", "prism_creator", "prism_template_tags", "prism_template_props"]);
 
 export function pagesOver(client: Host): Pages {
-  const live = async (id: string): Promise<Note> => words(client.getNote(id, { fresh: true }));
+  const now = (id: string): Promise<Note> => words(client.getNote(id, { fresh: true }));
+  /** The first look, before anything is written. */
+  const live = (id: string): Promise<Note> => client.getNote(id, { fresh: true }).catch((e) => { throw e instanceof VaultRequestError && noAnswer(e) ? new PagesRequestError(e.status, "vault", "The vault did not answer, so nothing was done just now.") : refusal(e); });
   /** The pages trashed together with `id`. */
   const group = (rows: Note[], id: string) => rows.filter((r) => r.id !== id && r.metadata?.[TRASH_META.root] === id).map((r) => r.id);
   const trashed = async () => (await client.listNotes({ tag: TRASH_TAG, limit: ALL, lean: true })).filter(isTrashed);
@@ -99,12 +102,19 @@ export function pagesOver(client: Host): Pages {
   const pages: Pages = {
     // ── history ───────────────────────────────────────────────────────────────
     listNoteVersions: async (id, { limit = 50, offset = 0 } = {}) => {
-      const page = await vault<{ versions: Row[]; total: number }>("GET", `${at(id)}/versions?limit=${Math.min(200, limit)}&offset=${offset}`);
-      return { versions: page.versions.map(version), total: page.total };
+      // A row is the page before a change, stamped by whoever made that change: who wrote a row stands on the one before it. So one more.
+      const size = Math.min(199, limit), page = await about<{ versions: Row[]; total: number }>(id, "GET", `/versions?limit=${size + 1}&offset=${offset}`);
+      const names = await writers(page.versions.map((v) => v.via));
+      return { versions: page.versions.slice(0, size).map((v, i) => ({ ...version(v), writer: writer(page.versions[i + 1], names) })), total: page.total };
     },
-    getNoteVersion: async (id, ix) => version(await vault<Row>("GET", `${at(id)}/versions/${ix}`)),
+    /** Who wrote the page as it is now. (Comments and shares need a Prism Server.) */
+    getPageActivity: async (id) => {
+      const r = await about<Rec & { lastUpdatedBy?: string; lastUpdatedVia?: string }>(id, "GET", "?include_body=false");
+      return { comments: [], shares: [], sharesVisible: false, lastEditor: writer({ actor: r.lastUpdatedBy, via: r.lastUpdatedVia }, await writers([r.lastUpdatedVia])), createdAt: r.createdAt, updatedAt: r.updatedAt ?? null };
+    },
+    getNoteVersion: async (id, ix) => version(await about<Row>(id, "GET", `/versions/${ix}`)),
     restoreNoteVersion: async (id, ix, ifUpdatedAt) => {
-      try { return toNote(await vault<Rec>("POST", `${at(id)}/restore`, { version_ix: ix, if_updated_at: ifUpdatedAt })); }
+      try { return toNote(await about<Rec>(id, "POST", "/restore", { version_ix: ix, if_updated_at: ifUpdatedAt })); }
       catch (e) { throw e instanceof VaultRequestError && e.status === 409 ? new HistoryConflictError() : e; }
     },
 
@@ -132,7 +142,7 @@ export function pagesOver(client: Host): Pages {
       if (clash) throw new PagesRequestError(409, "path_conflict", `A page already exists at ${clash.path}.`);
       const moved: MoveResult["moved"] = [];
       for (const s of steps) {
-        try { await vault("PATCH", at(s.id), { path: s.to, force: true }); }
+        try { await about(s.id, "PATCH", "", { path: s.to, force: true }); }
         catch (e) {
           const unclear = noAnswer(e); // the answer was lost, not necessarily the move: look
           if (!unclear || (await client.getNote(s.id, { fresh: true }).catch(() => null))?.path !== s.to) {
@@ -156,7 +166,7 @@ export function pagesOver(client: Host): Pages {
       catch (e) {
         // Our own ids are taken: the first answer was lost, the copy is there.
         if (!said(e, "id_conflict")) { if (e instanceof VaultRequestError && e.status < 500) plans.delete(requestId); throw refusal(e); }
-        await live(p.root.id);
+        await now(p.root.id);
       }
       plans.delete(requestId);
       const pending: string[] = [];
@@ -183,7 +193,7 @@ export function pagesOver(client: Host): Pages {
       if (reason) throw new PagesRequestError(403, "protected", reason);
       const when = new Date().toISOString();
       let gone = 0;
-      for (const n of all) try { await vault("PATCH", at(n.id), { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
+      for (const n of all) try { await about(n.id, "PATCH", "", { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
         catch (e) {
           const why = refusal(e);
           throw gone ? new PagesRequestError(503, "partial", `${gone} of ${all.length} pages went to the Trash. ${noAnswer(e) || !(why instanceof Error) ? "Then the vault stopped answering: move this page to Trash again to finish." : `Then: ${why.message}`}`) : why;
@@ -203,7 +213,7 @@ export function pagesOver(client: Host): Pages {
     restoreFromTrash: async (id) => {
       const all = [id, ...group(await trashed(), id)];
       const clear = Object.fromEntries(Object.values(TRASH_META).map((k) => [k, null]));
-      for (const one of all) await words(vault("PATCH", at(one), { tags: { remove: [TRASH_TAG] }, fields: clear, force: true }));
+      for (const one of all) await words(about(one, "PATCH", "", { tags: { remove: [TRASH_TAG] }, fields: clear, force: true }));
       return { restored: all };
     },
     /** The vault's real delete, only for what is in the Trash now. (Its history still keeps the text; erasing that is the vault owner's own command.) */
@@ -220,18 +230,18 @@ export function pagesOver(client: Host): Pages {
       const form = new FormData();
       form.append("file", file, file.name);
       const up = await vault<{ path: string; size: number; mimeType: string; original_name?: string }>("POST", "/storage/upload", form);
-      const row = await vault<{ id: string }>("POST", `${at(id)}/attachments`, { path: up.path, mimeType: up.mimeType, original_name: up.original_name ?? file.name });
+      const row = await about<{ id: string }>(id, "POST", "/attachments", { path: up.path, mimeType: up.mimeType, original_name: up.original_name ?? file.name });
       return { id: row.id, url: `/api/storage/${up.path}`, name: file.name, mimeType: up.mimeType, size: up.size };
     },
     /** A copy names the same files: tie them to it too, and they stay when the first page goes. */
     copyAttachments: async (id) => {
       const page = await live(id), named = new Set([...(page.content + JSON.stringify(page.metadata ?? {})).matchAll(FILE)].map((m) => m[1]!));
-      const mine = new Set((await vault<FileRow[]>("GET", `${at(id)}/attachments`)).map((f) => f.path));
+      const mine = new Set((await about<FileRow[]>(id, "GET", "/attachments")).map((f) => f.path));
       let copied = 0, errors = 0;
       for (const path of named) {
         if (mine.has(path)) continue;
         const name = path.slice(path.indexOf("/") + 1);
-        try { await vault("POST", `${at(id)}/attachments`, { path, mimeType: MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream" }); copied++; }
+        try { await about(id, "POST", "/attachments", { path, mimeType: MIME[name.split(".").pop()!.toLowerCase()] ?? "application/octet-stream" }); copied++; }
         catch { errors++; }
       }
       return { copied, failed: 0, skipped: 0, errors, more: false };
@@ -241,5 +251,6 @@ export function pagesOver(client: Host): Pages {
 }
 
 /** A version as `/api/records/:id/versions` answers it: a record's words, not a note's. */
-interface Row { body?: string | null; fields?: Record<string, unknown> | null; [k: string]: unknown }
-const version = ({ body, fields, ...rest }: Row): NoteVersion => toNoteVersion({ ...rest, metadata: fields, ...(body === undefined ? {} : { content: body }) });
+interface Row extends Stamp { body?: string | null; fields?: Record<string, unknown> | null; [k: string]: unknown }
+const version = ({ body, fields, actor: _actor, via: _via, ...rest }: Row): NoteVersion => // the stamps are ids: “writer” says them in words
+  toNoteVersion({ ...rest, metadata: fields, ...(body === undefined ? {} : { content: body }) });

@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { connected, held, jwt, put, stored, type Answer } from "./scripted";
 import { serveSite, type Site } from "./site";
 
+test.use({ serviceWorkers: "block" }); // in WebKit no request of a page with a worker can be answered here
 let site: Site;
 test.beforeAll(async () => { site = await serveSite(); });
 test.afterAll(async () => { await site?.stop(); });
@@ -52,6 +53,7 @@ for (const [what, late, now, says] of [
     let answer!: (a: Answer) => void, asked = false;
     const waiting = new Promise<Answer>((r) => { answer = r; });
     const keys = await connected(page, site, () => { asked = true; return waiting; });
+    const ended: string[] = []; page.on("request", (r) => { if (r.url().endsWith("/oauth/revoke")) ended.push(new URLSearchParams(r.postData() ?? "").get("token") ?? ""); });
     await put(page, held());
     const reading = read(page);
     await expect.poll(() => asked).toBe(true);
@@ -62,6 +64,7 @@ for (const [what, late, now, says] of [
     expect(await stored(page)).toEqual(now);
     if (says === "ok") expect(keys).toContain(`Bearer ${fresh.access}`);
     else expect(keys).toEqual([]); // Ana's read never goes out with Ben's key
+    if (!now) await expect.poll(() => ended).toEqual(["r1b"]); // the late key is nobody's: it is ended at the hub
   });
 }
 

@@ -6,7 +6,8 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { scope, vault } from "./hub";
+import { personOf, readsAll, scope, session } from "./hub";
+import { about, hold, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -17,7 +18,8 @@ interface Kept { waiting: Waiting[]; reviews: Review[] }
 
 const tab = crypto.randomUUID();
 const EMPTY: Kept = { waiting: [], reviews: [] };
-const place = () => `prism-direct:saves:${scope()}`;
+const SAVES = "prism-direct:saves:";
+const place = () => SAVES + scope();
 let shown: { at: string; raw: string | null; kept: Kept } = { at: "", raw: null, kept: EMPTY };
 /** Always from disk: another tab may have written. The same object while nothing changed. */
 export function kept(at = place()): Kept {
@@ -33,7 +35,6 @@ function keep(at: string, change: (k: Kept) => Kept): void { localStorage.setIte
 /** The kinds Prism opens in its Markdown page editor (Registry.ts). A canvas or a sheet is never merged by paragraph. */
 const isText = (note: Note) => ["document", "note", "briefing", "project", "task", "bioregion-entity"].includes(inferContentType(note));
 export const mergeOf = (r: Review): Merge => (r.merges ? merge3(r.mine, r.base, r.theirs) : { clean: false, parts: [{ mine: r.mine, base: r.base, theirs: r.theirs }] });
-const read = async (id: string) => toNote(await vault<Rec>("GET", `/records/${encodeURIComponent(id)}`));
 
 /** Send one text. Returns the page as stored; `_merged` when it holds somebody else's edit too. */
 async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boolean }> {
@@ -43,7 +44,7 @@ async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boole
   for (let tries = 0; tries < 5; tries++) {
     if (place() !== at) throw new VaultRequestError(401, "Signed out.");
     try {
-      const note = toNote(await vault<Rec>("PATCH", `/records/${encodeURIComponent(w.note.id)}`, { body: text, if_updated_at: rev }));
+      const note = toNote(await about<Rec>(w.note.id, "PATCH", "", { body: text, if_updated_at: rev }));
       settled();
       return text === w.mine ? note : { ...note, _merged: true };
     } catch (error) {
@@ -97,16 +98,75 @@ export async function save(note: Note, mine: string, base: Base): Promise<Note &
 export function park(audience: string, note: Note | undefined, id: string, mine: string): void {
   // One per tab: another tab's words for the same page are other words.
   const entry: Waiting = { key: `${id}|parked|${tab}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
-  keep(`prism-direct:saves:${audience}`, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
+  keep(SAVES + audience, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
+/** Read past `shown`: that remembers one place, and is what the screen compares with. */
+const onDisk = (at: string): Kept => JSON.parse(localStorage.getItem(at) ?? "null") as Kept | null ?? EMPTY;
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
 export function parkedHere(): Array<{ scope: string; count: number }> {
-  return Object.keys(localStorage).filter((k) => k.startsWith("prism-direct:saves:")).flatMap((k) => { const { waiting, reviews } = kept(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice("prism-direct:saves:".length), count }] : []; });
+  return Object.keys(localStorage).filter((k) => k.startsWith(SAVES)).flatMap((k) => { const { waiting, reviews } = onDisk(k), count = waiting.length + reviews.length; return count ? [{ scope: k.slice(SAVES.length), count }] : []; });
+}
+/** Where my own unsent words from when I had other access here are. */
+const elsewhere = () => { const me = scope(); return me ? parkedHere().filter((p) => p.scope !== me && personOf(p.scope) === personOf(me)) : []; };
+/** They hold page text, so while I may not read those pages they are counted, not shown. */
+export const fromOtherAccess = () => elsewhere().reduce((n, p) => n + p.count, 0);
+/** The pages of theirs the vault said I may not read. No answer, or none yet, is not a no. */
+let refused = { as: "", ids: new Set<string>() };
+const nameOf = (from: string, w: { key: string; mine: string }) => JSON.stringify([from, w.key, w.mine]);
+const theirs = () => elsewhere().flatMap((p) => { const { waiting, reviews } = onDisk(SAVES + p.scope); return [...waiting, ...reviews].map((w) => ({ name: nameOf(p.scope, w), id: w.note.id })); });
+/** Those that can be let go, each by its place, key and text. */
+export const discardable = (): string[] => (refused.as === scope() ? theirs().filter((w) => refused.ids.has(w.id)).map((w) => w.name) : []);
+/** Asked once more first: the vault may let me read them by now, and then they are sent. Only what the person agreed to goes. How many of those stayed. */
+export async function dropOtherAccess(agreed: string[]): Promise<number> {
+  if (readsAll()) await gather();
+  else await askAbout(theirs().filter((w) => agreed.includes(w.name)).map((w) => w.id));
+  const go = new Set(discardable().filter((n) => agreed.includes(n)));
+  for (const p of go.size ? elsewhere() : []) keep(SAVES + p.scope, (k) => ({ waiting: k.waiting.filter((w) => !go.has(nameOf(p.scope, w))), reviews: k.reviews.filter((r) => !go.has(nameOf(p.scope, r))) }));
+  void flush(); void gather(); // and about any that came since
+  const here = theirs().map((w) => w.name);
+  return new Set(agreed.filter((n) => here.includes(n))).size;
+}
+/** Those of them about pages I may read now join mine, and are judged by the vault like any others. */
+function join(from: string, may: (id: string) => boolean): void {
+  const more = onDisk(from), mine = place();
+  const joined = <T extends { key: string; mine: string; note: Note }>(all: T[], next: T[]) => [...all, ...next.filter((n) => may(n.note.id) && !all.some((a) => a.key === n.key && a.mine === n.mine)).map((n) => (all.some((a) => a.key === n.key) ? { ...n, key: `${n.note.id}|${crypto.randomUUID()}` } : n))];
+  // Never in neither place. No room for both: they stay where they are, and are counted.
+  try { keep(mine, (k) => ({ waiting: joined(k.waiting, more.waiting), reviews: joined(k.reviews, more.reviews) })); } catch { return; }
+  const left = <T extends { key: string; mine: string; note: Note }>(all: T[], gone: T[]) => all.filter((a) => !(may(a.note.id) && gone.some((g) => g.key === a.key && g.mine === a.mine)));
+  keep(from, (k) => ({ waiting: left(k.waiting, more.waiting), reviews: left(k.reviews, more.reviews) }));
+}
+let asking: { as: string; done: Promise<void>; more?: boolean } | undefined;
+/** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read
+ *  each. Asked for again while that is under way (the network is back, more words came): once more when it ends. */
+export function gather(): Promise<void> {
+  const as = scope();
+  if (readsAll()) { for (const p of elsewhere()) join(SAVES + p.scope, () => true); listeners.forEach((fn) => fn()); return Promise.resolve(); }
+  if (asking?.as === as) { asking.more = true; return asking.done; }
+  const one: NonNullable<typeof asking> = { as, done: askAbout(theirs().map((w) => w.id)).finally(() => { if (asking !== one) return; asking = undefined; if (one.more && scope() === as) void gather(); }) };
+  asking = one; return one.done;
+}
+/** Three at a time, so the rest of the app keeps connections to the vault. Each is sent as soon as it is mine: one that gets no answer holds up none of the others (three that get none do, for a minute). */
+async function askAbout(pages: string[]): Promise<void> {
+  const me = scope(), left = [...new Set(pages)]; let silent = false;
+  await Promise.all([0, 1, 2].map(async () => {
+    for (let id = left.shift(); id !== undefined; id = left.shift()) {
+      const page = id, may = await read(page).then(() => true, (e) => (e instanceof VaultRequestError && [403, 404, 410].includes(e.status) ? false : null)); // null: no answer, or a key that wasn't good: not a no
+      if (scope() !== me) return;
+      silent ||= may === null;
+      if (may) { for (const p of elsewhere()) join(SAVES + p.scope, (x) => x === page); void flush(); }
+      const ids = new Set(refused.as === me ? refused.ids : []);
+      if (may === false) ids.add(page); else ids.delete(page);
+      if (session()?.ended) for (const x of left.splice(0)) ids.delete(x); // no use asking about the rest, and no old no counts for them
+      refused = { as: me, ids }; listeners.forEach((fn) => fn());
+    }
+  }));
+  if (silent && navigator.onLine && !session()?.ended) later(); // ended by the hub: signing in again asks
+  listeners.forEach((fn) => fn()); // nothing left to ask about is news too
 }
 
 let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 /** The vault didn't take it just now, and no event will tell us when it will: try again, ever less often. */
-const later = () => { clearTimeout(again); again = setTimeout(() => void flush(), Math.min(300_000, 2_000 * 2 ** waits++)); };
+const later = () => { again ??= setTimeout(() => { again = undefined; void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
@@ -117,6 +177,7 @@ export function flush(): Promise<void> {
     for (;;) {
       const next = kept(at).waiting.find((w) => !passed.has(w.key));
       if (!next) { if (retry && navigator.onLine) later(); return; }
+      const held = hold();
       let done: (Note & { _merged?: boolean }) | null = null;
       try { done = await deliver(at, next); }
       catch (error) {
@@ -131,10 +192,11 @@ export function flush(): Promise<void> {
           continue;
         }
       }
-      waits = 0;
+      waits = 0; if (again) { clearTimeout(again); again = undefined; later(); } // it takes what waited: the rest is due soon
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
+      if (done) await keepPage(held, done);
       noteChanged(next.note.id);
     }
   });
