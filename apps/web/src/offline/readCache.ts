@@ -421,8 +421,14 @@ async function evict(db: IDBDatabase): Promise<void> {
   if (!drop.length) return;
   const t = db.transaction(["bodies", "index"], "readwrite");
   for (const r of drop) {
-    t.objectStore("bodies").delete(r.key);
-    t.objectStore("index").delete(r.key);
+    // Stored anew since it was judged? Then it stays.
+    const seen = t.objectStore("index").get(r.key);
+    seen.onsuccess = () => {
+      const now = seen.result as IndexRow | undefined;
+      if (now && (now.stored !== r.stored || now.gen !== r.gen)) return;
+      t.objectStore("bodies").delete(r.key);
+      t.objectStore("index").delete(r.key);
+    };
   }
   await done(t);
 }

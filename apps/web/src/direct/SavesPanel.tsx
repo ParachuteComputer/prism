@@ -65,6 +65,7 @@ export const connection = (me: Me): AccountClient => ({
       const left = kept().waiting.length + kept().reviews.length;
       if (left && !(await askConfirm({ title: "Sign out with unsent changes?", body: `${left === 1 ? "1 change has" : `${left} changes have`} not reached ${me.vault}. ${left === 1 ? "It stays" : "They stay"} on this device, and ${left === 1 ? "goes" : "go"} out when you connect again as yourself.`, confirm: "Sign out" }))) return;
       gone = true;
+      if (movedOn()) return location.reload(); // somebody else connected while the question stood
       await signOut();
     });
     return gone;
@@ -90,9 +91,9 @@ export function SavesPanel({ me }: { me: Me }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stuck = waiting.filter((w) => w.problem);
   const count = reviews.length + stuck.length;
-  const mine = useSyncExternalStore(subscribe, () => (moved ? own().waiting.length : 0)); // filed here when the vault would no longer take them from this tab
+  const mine = useSyncExternalStore(subscribe, () => (moved ? own().waiting.length + own().reviews.length : 0)); // of this tab's own person: they wait for them to connect again
   useEffect(() => reportPendingWrites(waiting.length + mine, count), [waiting.length + mine, count]); // the header's and sidebar's own words
-  useEffect(() => { const open = () => dialog.current?.showModal(); window.addEventListener(OPEN_SAVED_CHANGES_EVENT, open); return () => window.removeEventListener(OPEN_SAVED_CHANGES_EVENT, open); }, []);
+  useEffect(() => { const open = () => { if (moved) void showMessage("Your unsent changes stay on this device. They go out when you connect again as yourself."); else dialog.current?.showModal(); }; window.addEventListener(OPEN_SAVED_CHANGES_EVENT, open); return () => window.removeEventListener(OPEN_SAVED_CHANGES_EVENT, open); }, [moved]);
   useEffect(() => { if (!count) dialog.current?.close(); }, [count]);
   return (
     <>

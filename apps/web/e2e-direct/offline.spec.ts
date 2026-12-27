@@ -580,9 +580,21 @@ test("I signed out in another tab: the last words typed here are kept under my n
   const rec = await api.make("Late/Signed out", "Signed out.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.open(rec.id);
   const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await expect(other.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
   await expect(ana.page.getByTestId("moved")).toContainText("You signed out in another tab.");
-  await ana.type("Signed out.", " Later."); await signOut(ana.page); // not saved yet
+  await ana.type("Signed out.", " Later."); await ana.page.getByRole("button", { name: /review saved changes/i }).first().click(); // refused, and waiting under my name
+  await expect(ana.page.getByRole("alertdialog")).toContainText("They go out when you connect again as yourself."); await ana.page.getByRole("button", { name: "OK" }).click();
+  await ana.type("Later.", " And later."); await signOut(ana.page); // not saved yet
   await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
-  expect((await onDevice(other)).split("\n").filter((l) => l.includes(" Later.")).map((l) => l.startsWith("prism-direct:saves:") && l.includes(ana.id))).toEqual([true]);
+  expect((await onDevice(other)).split("\n").filter((l) => l.includes(" And later.")).map((l) => l.startsWith("prism-direct:saves:") && l.includes(ana.id))).toEqual([true]);
+  await ana.context.close();
+});
+
+test("somebody else connects while I am asked about signing out: their sign-in is not ended", async ({ browser }) => {
+  const rec = await api.make("Late/Asked", "Asked.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.open(rec.id);
+  await ana.context.route("**/api/records/**", (r) => (r.request().method() === "PATCH" ? r.abort() : r.fallback()));
+  await ana.type("Asked.", " Waiting."); await expect(ana.page.getByTestId("waiting")).toBeVisible();
+  await signOut(ana.page); const asked = ana.page.getByRole("alertdialog"); await expect(asked).toContainText("Sign out with unsent changes?");
+  const other = await somebodyElse(ana), opened = ana.page.waitForEvent("load"); await asked.getByRole("button", { name: "Sign out" }).click(); await opened;
+  expect(await other.evaluate((k) => (JSON.parse(localStorage.getItem(k) ?? "{}") as { user?: string }).user, KEY)).toBe("somebody-else");
   await ana.context.close();
 });
 
