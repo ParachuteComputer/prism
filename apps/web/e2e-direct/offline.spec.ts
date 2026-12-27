@@ -418,7 +418,7 @@ test("a renewal whose answer is lost at a real hub: asked once more in time, and
   let asked = 0; await ana.context.route("**/oauth/token", async (r) => { if (++asked > 1) return r.continue(); await r.fetch(); }); // done at the hub, and never heard of here
   const old = await ana.page.evaluate((k) => { const s = JSON.parse(localStorage.getItem(k)!) as { refresh: string }; localStorage.setItem(k, JSON.stringify({ ...s, expires: 0 })); return s.refresh; }, KEY);
   const reading = ana.page.evaluate(() => (window as never as { prismClient: Client }).prismClient.getVaultInfo().then(() => 200, (e: { status?: number }) => e.status));
-  await until("asked", () => asked === 1); await sleep(500); await ana.context.clock.fastForward(21_000);
+  await until("asked", () => asked === 1); await sleep(500); await ana.context.clock.fastForward(11_000);
   expect(await reading).toBe(200); expect(asked).toBe(2);
   const now = await ana.page.evaluate((k) => JSON.parse(localStorage.getItem(k)!) as { refresh: string; ended?: boolean }, KEY); expect(now.ended).toBeUndefined(); expect(now.refresh).not.toBe(old);
   await ana.context.close();

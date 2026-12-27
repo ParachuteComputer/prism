@@ -108,7 +108,8 @@ async function hear(who: Pick<Session, "hub" | "clientId">, grant: Record<string
 /** What an answer comes to: the key in it is this person's, or their access is over, or it says nothing yet. */
 async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>, signal: AbortSignal, heard?: Heard): Promise<Session> {
   const r = heard ?? (await hear(who, grant, signal)), said = r.said;
-  const inTurn = () => { if (signal.aborted) throw new VaultRequestError(LATE, NO_KEY); }; // given up, and the lock may be another's by now: nothing of this answer is written
+  /** Given up, and the lock may be another's by now? Nothing of this answer is written. A sign-in's key is then nobody's: ended. */
+  const inTurn = () => { if (!signal.aborted) return; if (!renewing && said?.refresh_token) void revoke(who, said.refresh_token); throw new VaultRequestError(LATE, NO_KEY); };
   // Connected again, or signed out, in another tab while the hub was thinking: this answer is about a
   // grant nobody holds any more, and touches nothing.
   const now = session(), renewing = grant.grant_type === "refresh_token";
@@ -137,23 +138,25 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
 }
 
 /** Renewed inside one turn of the lock, a minute at most. A refresh token works once, but a hub takes the one just used again
- *  within half a minute (and only that once): lost, or silent for 20 seconds, it is asked a second time. The first may still answer.
- *  With two answers the second counts: giving it, the hub ended the first one's token. */
+ *  within half a minute (and only that once): lost, or silent for ten seconds, it is asked a second time. The first may still answer.
+ *  With two answers the second counts: giving it, the hub ended the first one's token. So the first is held longer than the second was asked after it. Whichever is not needed is broken off, for
+ *  the same token reaching the hub later would end the access. */
 const renew = (s: Session): Promise<Session> => inTime(async (signal) => {
-  const grant = { grant_type: "refresh_token", refresh_token: s.refresh }, begun = Date.now(), enough = new AbortController();
-  const ask = (until: AbortSignal) => { const all = hear(s, grant, until); return { all, some: all.catch(() => null) }; };
-  const wait = (ms: number) => new Promise<null>((go) => setTimeout(go, ms, null)), nearlyOver = wait(55_000), key = (h: Heard | null) => !!h?.said?.access_token;
-  signal.addEventListener("abort", () => enough.abort()); // not AbortSignal.any: Safari has it only since 17.4
-  const first = ask(enough.signal), one = await Promise.race([first.some, wait(20_000)]);
+  const grant = { grant_type: "refresh_token", refresh_token: s.refresh }, begun = Date.now(), wait = (ms: number) => new Promise<null>((go) => setTimeout(go, ms, null));
+  const ask = () => { const off = new AbortController(); signal.addEventListener("abort", () => off.abort()); const all = hear(s, grant, off.signal); return { off, all, some: all.catch(() => null) }; }; // (AbortSignal.any: Safari only since 17.4)
+  const key = (h: Heard | null) => !!h?.said?.access_token, settles = (h: Heard | null): h is Heard => key(h) || OVER.includes(h?.said?.error ?? "");
+  const when = (q: Promise<Heard | null>) => new Promise<Heard>((go) => void q.then((h) => { if (settles(h)) go(h); }));
+  const first = ask(), one = await Promise.race([first.some, wait(10_000)]);
   // A key or a refusal: that is it. (A 5xx or an answer with no key: the hub may have used the token all the same.)
   if (one && (key(one) || (!one.ok && one.status < 500))) return take(s, grant, signal, one);
   // Not asked again: a token this device no longer holds, or too late for the hub (a phone that slept): that would end the access.
-  if (session()?.refresh !== s.refresh || Date.now() - begun > 25_000) return take(s, grant, signal, await first.all);
-  const second = ask(signal), two = await Promise.race([second.some, nearlyOver]);
-  if (key(two)) enough.abort(); // reaching the hub only now, the first would end the second one's token
-  if (key(two) || (two && OVER.includes(two.said?.error ?? ""))) return take(s, grant, signal, two!);
-  const late = await Promise.race([first.some, nearlyOver]);
-  return take(s, grant, signal, key(late) ? late! : two ?? await second.all);
+  if (session()?.refresh !== s.refresh || Date.now() - begun > 15_000) return take(s, grant, signal, await first.all);
+  const second = ask(), both = Promise.all([first.some, second.some]);
+  const two = await Promise.race([when(second.some), when(first.some).then(() => wait(Math.min(12_000, 55_000 - (Date.now() - begun)))), both.then(([, b]) => b)]);
+  if (settles(two)) { first.off.abort(); return take(s, grant, signal, two); }
+  const late = await Promise.race([first.some, wait(0)]);
+  if (settles(late)) { second.off.abort(); return take(s, grant, signal, late); }
+  return take(s, grant, signal, await second.all);
 }, undefined, NO_KEY);
 /** A key good for the next half minute. One tab renews at a time. Nobody holds the lock, or waits for it, longer than a minute, and what comes after that is not written. */
 export async function key(refused?: string): Promise<string> {
@@ -180,6 +183,8 @@ export async function signOut(): Promise<void> {
 
 /** No answer in time: the request may have been done, or not. */
 export const LATE = 504;
+/** At the end of a refusal whose words did not all come. */
+export const BROKE_OFF = " (broke off)";
 const NO_KEY = "The hub did not answer.", CUT = "The hub's answer held no key.";
 /** The one time limit of every request to the vault or for a key, on its beginning and on each part of its answer: a minute
  *  without a word (longer for much to send on a slow line) is no answer, and nothing waits behind it for good. A race, not
@@ -228,7 +233,7 @@ export async function vault<T>(method: string, path: string, json?: unknown): Pr
   else { whole = await Promise.race([reading().catch(() => false), new Promise<boolean>((go) => setTimeout(go, 5_000, false))]); if (!whole) parts?.stop(); }
   // Read for somebody who is gone, or with access that ended meanwhile: nobody's any more, on screen or on the device.
   if (method === "GET" && (scope() !== who || session()?.ended)) throw new VaultRequestError(401, "Your access ended.");
-  if (r.status >= 500 && !whole) throw new VaultRequestError(LATE, "The vault's answer broke off."); // it fell over while it spoke: no answer, and no refusal
-  if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
+  if (!whole && r.status >= 500) throw new VaultRequestError(LATE, "The vault's answer broke off."); // it fell over while it spoke: no answer, and no refusal
+  if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}${whole ? "" : BROKE_OFF}`);
   return (text ? JSON.parse(text) : undefined) as T;
 }

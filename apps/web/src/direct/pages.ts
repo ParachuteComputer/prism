@@ -13,7 +13,7 @@ import {
   PagesRequestError, TRASH_META, TRASH_TAG, copyBodyOf, fileExtension, freePagePath, isProtectedPath, isTrashed, isUnder, movedPath, normalizePagePath, pageTitle, parentOf, planSubtreeMove, protectionReason, templateKeepsKey, withoutExtension,
   type TrashListing,
 } from "@prism/core/pages";
-import { session, vault } from "./hub";
+import { BROKE_OFF, LATE, session, vault } from "./hub";
 import { about, saved, savedAlong } from "./offline";
 import { toNote, type Rec } from "./records";
 import { kept } from "./saves";
@@ -164,6 +164,7 @@ export function pagesOver(client: Host): Pages {
       const typing = new Set(kept().waiting.map((w) => w.note.id));
       try { await vault("POST", "/records", { records: p.records }); }
       catch (e) {
+        if (e instanceof VaultRequestError && e.status === 409 && e.message.endsWith(BROKE_OFF)) throw new VaultRequestError(LATE, "The vault's answer broke off."); // perhaps the word that the copy is there: asked again with the same ids
         // Our own ids are taken: the first answer was lost, the copy is there.
         if (!said(e, "id_conflict")) { if (e instanceof VaultRequestError && e.status < 500) plans.delete(requestId); throw refusal(e); }
         await now(p.root.id);

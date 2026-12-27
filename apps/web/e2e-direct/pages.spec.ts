@@ -3,6 +3,8 @@
  * with dots, and who you are connected as. A real throwaway hub and vault; the outcome is read back over
  * plain HTTP, as any other program on the vault would see it.
  */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type { VaultClient } from "@prism/core/shell";
 import { connect, person, signOut, throughHub, until, type Someone } from "./people";
@@ -133,6 +135,18 @@ test("duplicate: the copy holds its own sub-pages, points at them, keeps its nam
   expect(copy.fields).toEqual({ title: "The plan (copy)", icon: "🌱" });
   expect(copy.tags.sort()).toEqual(["blue", "computer.parachute/task"]);
   expect((await api.stored(top.id)).body).toBe(body);
+});
+
+test("duplicate whose copy is there already, said in words that break off: asking again still makes no second one", async () => {
+  const top = await api.make("Cut", "Cut.\n"); let n = 0;
+  const half = createServer((_q, a) => { a.writeHead(409, { "content-type": "application/json", "content-length": "500", "access-control-allow-origin": "*" }); a.write('{"error":"'); setTimeout(() => a.destroy(), 200); });
+  await new Promise<void>((r) => half.listen(0, "127.0.0.1", r));
+  const route = async (r: Route) => { if (r.request().method() !== "POST" || ++n > 2) return r.fallback(); if (n === 1) { await r.fetch(); return r.abort(); } return r.continue({ url: `http://127.0.0.1:${(half.address() as AddressInfo).port}/` }); };
+  await ana.context.route("**/api/records", route);
+  for (let i = 0; i < 2; i++) await refused((c, id) => c.duplicatePage(id, { requestId: "cut" }), top.id);
+  expect(await asAna((c, id) => c.duplicatePage(id, { requestId: "cut" }), top.id)).toMatchObject({ ok: true }); expect(n).toBe(3);
+  await ana.context.unroute("**/api/records", route); half.closeAllConnections(); half.close();
+  expect((await paths("Cut")).length).toBe(2); // the page and one copy
 });
 
 test("duplicate whose answer is lost: asking again finishes that copy and makes no second one", async () => {

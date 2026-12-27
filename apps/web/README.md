@@ -47,8 +47,8 @@ properties, and making, moving or trashing a page.
      what the vault answered is what is kept.
   3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer. A refusal's status
      counts as soon as it is there, whether its words come or not; a server error (5xx) that breaks off is no answer. Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
-     minute is given up, and the next tab asks. In that minute it is asked for a second time after 20 seconds (at once if the answer broke off or was a 5xx; not at all once 25 seconds have gone by, as on a phone that slept), for a hub takes a token just used once more within half a
-     minute. The first may still answer; once the second gives a key, the first is broken off. An answer that comes after the turn writes nothing. Whoever sends the waiting saves gives up on each request the same way, and on any one
+     minute is given up, and the next tab asks. In that minute it is asked for a second time after 10 seconds (at once if the answer broke off or was a 5xx; not at all once 15 seconds have gone by, as on a phone that slept), for a hub takes a token just used once more within half a
+     minute. The first may still answer: its key is held twelve seconds at most for the second one, whose key counts. The one not needed is broken off. An answer that comes after the turn writes nothing. Whoever sends the waiting saves gives up on each request the same way, and on any one
      text after a quarter of an hour.
   4. Who wrote a version is decided by the account id the vault stamped. "You" is my account and a sign-in this device remembers. A name an app
      chose for itself always reads "… (app)" (an agent's key: "… (agent)"), also when that name is Prism; for another account it reads "… (app), for someone else".
