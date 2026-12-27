@@ -405,7 +405,7 @@ const written = (page: Page) => page.evaluate(async () => {
   }
 });
 /** WebKit asks a server that stands in for the vault first, whether it may ask (CORS). */
-const mayAsk = (q: IncomingMessage, s: ServerResponse) => q.method === "OPTIONS" && !!s.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type" }).end();
+const mayAsk = (q: IncomingMessage, s: ServerResponse) => q.method === "OPTIONS" && !!s.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, PATCH", "access-control-allow-headers": q.headers["access-control-request-headers"] ?? "" }).end();
 type Client = { getNote(id: string, o?: object): Promise<unknown>; listTree(): Promise<unknown>; listNotes(f: object): Promise<unknown>; getVaultInfo(): Promise<unknown> };
 /** Reads that are answered, but whose answers stay on the way until `land`. What each came to. */
 async function onTheWay(ana: Someone, id: string) {
@@ -576,12 +576,25 @@ test("somebody else connects while I am at work in this tab: a long action stops
   await ana.context.close();
 });
 
+test("I signed out in another tab: the last words typed here are kept under my name when I leave this one too", async ({ browser }) => {
+  const rec = await api.make("Late/Signed out", "Signed out.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.open(rec.id);
+  const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await expect(other.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
+  await expect(ana.page.getByTestId("moved")).toContainText("You signed out in another tab.");
+  await ana.type("Signed out.", " Later."); await signOut(ana.page); // not saved yet
+  await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
+  expect((await onDevice(other)).split("\n").filter((l) => l.includes(" Later.")).map((l) => l.startsWith("prism-direct:saves:") && l.includes(ana.id))).toEqual([true]);
+  await ana.context.close();
+});
+
 test("a clear the device did not carry out still counts: what was kept before it is not shown", async ({ browser }) => {
   const rec = await api.make("Late/Uncleared", "Uncleared.\n"), ana = await person(browser, stack, site, stack.people[0]);
-  await readable(ana, rec.id, "Uncleared."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  const by = await api.make("Late/Bystander", "Bystander.\n"); await readable(ana, by.id, "Bystander."); await readable(ana, rec.id, "Uncleared."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
   const read = () => ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content, (e: Error) => e.name), rec.id);
   await ana.context.setOffline(true); expect(await read()).toBe("Uncleared.\n");
   await ana.page.evaluate(() => localStorage.setItem("prism:cache-generation", "9.anew")); expect(await read()).toBe("TypeError");
+  // The other pages from before it go when the app starts again, though nobody asks for them.
+  await ana.context.setOffline(false); await ana.page.evaluate(() => localStorage.setItem("prism:cache-generation", "10.anew")); await ana.reopen();
+  await until("tidied up", async () => !(await copies(ana.page, "Bystander.")).length);
   await ana.context.close();
 });
 

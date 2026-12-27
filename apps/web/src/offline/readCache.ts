@@ -97,7 +97,7 @@ interface IndexRow {
   stored?: number;
   /** When a stored tree was asked for: one asked for earlier does not replace it. */
   asked?: number;
-  /** The generation it was kept in (rows written before this field: none). */
+  /** The generation it was kept in (rows written before this field are from before the first). */
   gen?: string;
   /** No body: a text of this revision could not be kept. An answer from before it, with an older one, is not kept either. */
   rev?: string;
@@ -328,8 +328,8 @@ export async function cachePut(key: string, body: string, contentType: string, m
     await dropOlder(key, body, mark, arrived, revision);
   }
 }
-/** Kept before the last clear, which the device did not carry out? Then it counts for nothing. */
-const current = (idx: IndexRow): boolean => idx.gen === undefined || idx.gen === shared();
+/** Kept before the last clear, which the device did not carry out? Then it counts for nothing, and goes with the next tidying up. */
+const current = (idx: IndexRow): boolean => (idx.gen ?? "") === shared();
 /** Was this stored after the mark? (A time in the future is a clock put back since: it says nothing.) */
 const since = (idx: IndexRow | undefined, mark: CacheMark): boolean => { if (idx && !current(idx)) return false; const stored = idx ? idx.stored ?? idx.at : 0; return stored > mark.at && stored <= Date.now(); };
 /** This text of a page can't be kept: then an older one is not kept as if it were the page either, now or when it lands later. Its revision stands there instead. */
@@ -392,7 +392,7 @@ export async function forgetCachedNote(scope: string, id: string): Promise<void>
 async function evict(db: IDBDatabase): Promise<void> {
   const rows = await result<IndexRow[]>(db.transaction("index").objectStore("index").getAll());
   const now = Date.now();
-  const expired = rows.filter((r) => now - (r.stored ?? r.at) > maxAge(r.key));
+  const expired = rows.filter((r) => !current(r) || now - (r.stored ?? r.at) > maxAge(r.key));
   const live = rows.filter((r) => !expired.includes(r)).sort((a, b) => a.at - b.at); // oldest first
   // Two budgets: pinned ("Available offline") pages count against their own hard
   // cap, everything else against the LRU — so pins never evict the tree or lists.
@@ -506,8 +506,8 @@ export async function clearLegacyApiCache(): Promise<void> {
   catch { /* CacheStorage may be unavailable in private browsing. */ }
 }
 
-/** Drop everything (sign-out, 401, account switch). False: the device's storage has not done it (yet). */
-export async function clearReadCache(): Promise<boolean> {
+/** Drop everything (sign-out, 401, account switch). */
+export async function clearReadCache(): Promise<void> {
   const noted = newGeneration(); // first, and at once: whatever is on its way belongs to the one before
   refusedAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
@@ -520,15 +520,14 @@ export async function clearReadCache(): Promise<boolean> {
   try { window.dispatchEvent(new Event("prism:signed-out")); } catch { /* no window */ }
   await soon(clearLegacyApiCache());
   try {
-    return (await soon(withDb(async (db) => {
+    return await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").clear();
       t.objectStore("index").clear();
       await done(t);
-      return true;
-    }))) ?? false;
+    }));
   } catch {
-    return false;
+    /* ignore */
   }
 }
 
@@ -538,7 +537,7 @@ export async function bindCacheUser(email: string | undefined): Promise<boolean>
   try {
     const prev = localStorage.getItem(USER_KEY);
     const changed = !!prev && prev !== email;
-    if (changed && !(await clearReadCache())) return true; // not emptied: the next start does it, for the old name stays
+    if (changed) await clearReadCache();
     localStorage.setItem(USER_KEY, email);
     return changed;
   } catch {

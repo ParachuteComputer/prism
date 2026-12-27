@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Choice } from "@prism/core/merge3";
 import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, askConfirm, flushAllPendingSaves, reportPendingWrites, showMessage, type AccountClient } from "@prism/core/shell";
-import { moved as movedOn, personOf, scope, session, signIn, signOut } from "./hub";
+import { moved as movedOn, personOf, scope, session, signIn, signOut, whose } from "./hub";
 import { hideUpdate, onUpdate, update } from "./update";
-import { EMPTY, REFUSED, decide, discardable, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
+import { EMPTY, REFUSED, decide, discardable, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, own, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
 const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
@@ -47,7 +47,7 @@ type Me = { vault: string; hub: string; scope: string };
 /** The last words typed go to the vault, or wait on this device, before the page is left. */
 const leave = async (then: () => void | Promise<void>): Promise<void> => {
   const tooLong = new Promise<never>((_r, no) => setTimeout(no, 15_000)); // a vault or a hub that never answers
-  const kept = flushAllPendingSaves().catch((e) => { if (movedOn()) return flushAllPendingSaves(); throw e; }); // refused, and filed under this tab's own person: the second look finds nothing left
+  const kept = flushAllPendingSaves().catch((e) => { if (whose() !== scope()) return flushAllPendingSaves(); throw e; }); // refused, and filed under this tab's own person: the second look finds nothing left
   try { await Promise.race([kept, tooLong]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
   try { await then(); } catch (e) { return showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : `${(e as Error).message} Nothing is lost: your words are on this device.`); }
 };
@@ -90,7 +90,8 @@ export function SavesPanel({ me }: { me: Me }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stuck = waiting.filter((w) => w.problem);
   const count = reviews.length + stuck.length;
-  useEffect(() => reportPendingWrites(waiting.length, count), [waiting.length, count]); // the header's and sidebar's own words
+  const mine = useSyncExternalStore(subscribe, () => (moved ? own().waiting.length : 0)); // filed here when the vault would no longer take them from this tab
+  useEffect(() => reportPendingWrites(waiting.length + mine, count), [waiting.length + mine, count]); // the header's and sidebar's own words
   useEffect(() => { const open = () => dialog.current?.showModal(); window.addEventListener(OPEN_SAVED_CHANGES_EVENT, open); return () => window.removeEventListener(OPEN_SAVED_CHANGES_EVENT, open); }, []);
   useEffect(() => { if (!count) dialog.current?.close(); }, [count]);
   return (

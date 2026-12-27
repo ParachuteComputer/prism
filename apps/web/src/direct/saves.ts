@@ -103,7 +103,7 @@ export function park(audience: string, note: Note | undefined, id: string, mine:
   keep(SAVES + audience, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
 /** What waits of this tab's own person, whoever is connected now. */
-export const own = () => (moved() ? onDisk(SAVES + whose()) : kept());
+export const own = () => (whose() !== scope() ? onDisk(SAVES + whose()) : kept());
 /** Read past `shown`: that remembers one place, and is what the screen compares with. */
 const onDisk = (at: string): Kept => JSON.parse(localStorage.getItem(at) ?? "null") as Kept | null ?? EMPTY;
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */
