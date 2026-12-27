@@ -52,6 +52,8 @@ export const personOf = (of: string) => { const i = of.lastIndexOf(NARROWER); re
 let own: string | undefined;
 export const belongs = () => { own = scope(); };
 export const moved = () => !!own && !!scope() && scope() !== own;
+/** What a tab's own words are filed under, whoever is connected now. */
+export const whose = () => own ?? scope();
 export function stay(): void { if (moved()) throw new TypeError("This tab began with another sign-in. Reload it."); } // like no network: what is on screen stays
 /** May this key read every page of the vault (writing or not)? A key held to some types may not. */
 export const readsAll = () => { const s = session(), less = s ? grantOf(s) : ""; return !!s && (!less || (JSON.parse(decodeURIComponent(less.slice(1))) as unknown[]).every((v) => v === "read" || v === "write" || v === "admin")); };
@@ -85,7 +87,7 @@ export async function finishSignIn(): Promise<void> {
   history.replaceState(null, "", location.pathname + (attempt?.hash ?? "")); // back to the page that was open
   if (query.has("error")) throw new Error(query.get("error_description") ?? "The hub did not let you in.");
   if (!attempt || query.get("state") !== attempt.state) throw new Error("That sign-in was not started here. Try again.");
-  await take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: redirect(), code_verifier: attempt.verifier });
+  await inTime((signal) => take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: redirect(), code_verifier: attempt.verifier }, signal), undefined, NO_KEY);
 }
 
 /** The hub's own words for "this grant is over" (RFC 6749 §5.2). Any other refusal, a proxy's page or a
@@ -95,10 +97,9 @@ const good = (s: Session | null, refused?: string) => s && s.access !== refused 
 
 const revoke = (who: Pick<Session, "hub" | "clientId">, token: string) => fetch(`${who.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, token }), signal: AbortSignal.timeout(5_000), keepalive: true }).then(() => undefined, () => undefined);
 
-async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>): Promise<Session> {
-  // In time, for a renewal holds the lock every tab waits behind.
-  const { r, json } = await inTime(async (signal) => { const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", signal, body: new URLSearchParams({ client_id: who.clientId, ...grant }) }); return { r, json: await r.json().catch(() => null) as unknown }; }, undefined, "The hub did not answer.");
-  const said = json as { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null;
+async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>, signal: AbortSignal): Promise<Session> {
+  const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", signal, body: new URLSearchParams({ client_id: who.clientId, ...grant }) });
+  const said = (await r.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null;
   // Connected again, or signed out, in another tab while the hub was thinking: this answer is about a
   // grant nobody holds any more, and touches nothing.
   const now = session(), renewing = grant.grant_type === "refresh_token";
@@ -132,8 +133,10 @@ export async function key(refused?: string): Promise<string> {
   return navigator.locks.request("prism-direct:key", { signal: AbortSignal.timeout(60_000) }, async () => {
     const s = session();
     if (!s || s.ended) throw new VaultRequestError(401, s ? "Your access ended." : "Signed out.");
-    return good(s, refused) ? s.access : (await take(s, { grant_type: "refresh_token", refresh_token: s.refresh })).access;
-  }).catch((e) => { throw e instanceof DOMException && e.name === "TimeoutError" ? new VaultRequestError(LATE, "The hub did not answer.") : e; });
+    // Given up after a minute, not broken off: a new key that comes later is still taken, for the old one works no more. (Broken off
+    // after four: one renewal a minute, and a browser keeps six connections to a hub.)
+    return good(s, refused) ? s.access : (await inTime(() => take(s, { grant_type: "refresh_token", refresh_token: s.refresh }, AbortSignal.timeout(240_000)), undefined, NO_KEY)).access;
+  }).catch((e) => { throw e instanceof DOMException && e.name === "TimeoutError" ? new VaultRequestError(LATE, NO_KEY) : e; });
 }
 
 export async function signOut(): Promise<void> {
@@ -149,6 +152,7 @@ export async function signOut(): Promise<void> {
 
 /** No answer in time: the request may have been done, or not. */
 export const LATE = 504;
+const NO_KEY = "The hub did not answer.";
 /** The one time limit of every request to the vault or for a key, on its beginning and on each part of its answer: a minute
  *  without a word (longer for much to send on a slow line) is no answer, and nothing waits behind it for good. A race, not
  *  only the signal: a request to the vault may be waiting for its key. */
@@ -167,6 +171,7 @@ function partsOf(r: Response) {
 interface Init { method?: string; headers?: Record<string, string>; body?: BodyInit }
 /** As the signed-in person. No answer at all rejects with fetch's own TypeError. */
 const request = (path: string, init: Init): Promise<Response> => inTime(async (signal) => {
+  stay();
   const who = scope(); // a call begun by one person never goes out with another's key
   const mine = (token: string) => { if (scope() !== who) throw new VaultRequestError(401, "Signed out."); return token; };
   const send = (token: string) => fetch(`${vaultUrl()}/api${path}`, { ...init, signal, headers: { ...init.headers, authorization: `Bearer ${token}` } });

@@ -1,7 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { cacheMark } from "../offline/readCache";
-import { moved, scope, stay, vault } from "./hub";
+import { moved, scope, stay, vault, whose } from "./hub";
 import { about, current, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
@@ -65,7 +65,7 @@ async function tree(): Promise<NoteTreeEntry[]> {
 const patch = (id: string, body: Record<string, unknown>) => about<Rec>(id, "PATCH", "", body);
 
 const records: VaultClient = {
-  scope,
+  scope: whose,
   pageFormat: "markdown",
 
   listNotes: async (f) => (await current(() => standing(() => byTag(f?.tag, { path_prefix: f?.path, include_body: !f?.lean }, f?.limit ?? LIST_DEFAULT_LIMIT, f?.offset)))).map(toNote),
@@ -75,6 +75,7 @@ const records: VaultClient = {
     return value;
   },
   getNote: async (id, options) => {
+    stay();
     const mine = options?.fresh ? null : unsent(id);
     if (mine) return mine;
     const held = hold();
@@ -133,7 +134,4 @@ const records: VaultClient = {
   updateVaultDescription: async (description) => { await vault("PATCH", "/vault", { description }); return directVaultClient.getVaultInfo(); },
 };
 /** What moves, copies or trashes a group of pages works from the vault's own list, never from a kept one. */
-const all: VaultClient = { ...records, ...pagesOver({ ...records, listTree: tree }) };
-/** These judge for themselves whose words they are given, or only look at this device. */
-const FREE = ["scope", "updateNote", "preserveDraft", "hasPendingWrites", "hasPendingWritesFor"];
-export const directVaultClient = Object.fromEntries(Object.entries(all).map(([name, does]) => [name, typeof does !== "function" || FREE.includes(name) ? does : async (...a: unknown[]) => { stay(); return (does as (...a: unknown[]) => unknown)(...a); }])) as unknown as VaultClient;
+export const directVaultClient: VaultClient = { ...records, ...pagesOver({ ...records, listTree: tree }) };

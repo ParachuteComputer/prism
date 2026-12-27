@@ -45,7 +45,7 @@ properties, and making, moving or trashing a page.
      kept (over 4 MB, or no room) leaves its revision in its place: the page is then not there offline, and an older text does not come back.
   3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer.
      Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
-     minute is given up, and the next tab asks; whoever sends the waiting saves gives up on each request the same way, and on any one
+     minute is given up, and the next tab asks (a key that comes later is still taken); whoever sends the waiting saves gives up on each request the same way, and on any one
      text after a quarter of an hour.
   4. Who wrote a version is decided by the account id the vault stamped. "You" is my account and a sign-in this device remembers. A name an app
      chose for itself always reads "… (app)", also when that name is Prism; for another account it reads "… (app), for someone else".

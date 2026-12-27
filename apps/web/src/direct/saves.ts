@@ -6,7 +6,7 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { LATE, personOf, readsAll, scope, session } from "./hub";
+import { LATE, moved, personOf, readsAll, scope, session } from "./hub";
 import { about, hold, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
@@ -139,6 +139,7 @@ let asking: { as: string; done: Promise<void>; more?: boolean } | undefined;
 /** Whoever reads the whole vault gets all of them at once. Held to some types: page by page, as the vault lets me read
  *  each. Asked for again while that is under way (the network is back, more words came): once more when it ends. */
 export function gather(): Promise<void> {
+  if (moved()) return Promise.resolve(); // the tab of whoever is here now does it
   const as = scope();
   if (readsAll()) { for (const p of elsewhere()) join(SAVES + p.scope, () => true); listeners.forEach((fn) => fn()); return Promise.resolve(); }
   if (asking?.as === as) { asking.more = true; return asking.done; }
@@ -169,12 +170,13 @@ let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 const later = () => { again ??= setTimeout(() => { again = undefined; void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
-/** Each request has its own limit. This one is for whatever else may never end (a device's storage that doesn't answer): the
- *  lock is every tab's. Should the text still arrive, sending it again finds it there. */
+/** Silence has its own limit (hub.ts). This one is for an answer that keeps coming and never ends: the lock is every tab's.
+ *  Should the text still arrive, sending it again finds it there. */
 const atMost = <T,>(ms: number, work: Promise<T>): Promise<T> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(new VaultRequestError(LATE, "Not sent in time.")), ms); })]).finally(() => clearTimeout(timer)); };
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
 export function flush(): Promise<void> {
   return navigator.locks.request("prism-direct:flush", async () => {
+    if (moved()) return;
     const at = place(), passed = new Set<string>(); // texts that can't go now; the others still do
     let retry = false;
     for (;;) {

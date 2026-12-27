@@ -328,19 +328,18 @@ async function dropOlder(key: string, body: string, mark: CacheMark, stored: num
   if (!revision) return;
   const w = waiting.get(key), at = revision(body);
   if (w && revision(w.body) < at) waiting.delete(key);
-  try {
-    return await withDb(async (db) => {
-      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
-      const row = await result<BodyRow | undefined>(bodies.get(key)), idx = await result<IndexRow | undefined>(index.get(key));
-      const there = row ? revision(row.body) : idx?.rev;
-      if (there !== undefined && ((row && there === at) || (since(idx, mark) && there > at))) return;
-      if (allowed(key, body, mark) === null) return; // cleared or refused meanwhile: nothing of it stays, not even this
-      bodies.delete(key); index.put({ key, size: 0, at: Date.now(), stored, rev: at } satisfies IndexRow);
-      await done(t);
-    });
-  } catch {
-    /* ignore */
-  }
+  const replace = (leaveRev: boolean) => withDb(async (db) => {
+    const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
+    const row = await result<BodyRow | undefined>(bodies.get(key)), idx = await result<IndexRow | undefined>(index.get(key));
+    const there = row ? revision(row.body) : idx?.rev;
+    if (there !== undefined && ((row && there === at) || (since(idx, mark) && there > at))) return;
+    if (allowed(key, body, mark) === null) return; // cleared or refused meanwhile: nothing of it stays, not even this
+    bodies.delete(key);
+    if (leaveRev) index.put({ key, size: 0, at: Date.now(), stored, rev: at } satisfies IndexRow); else index.delete(key);
+    await done(t);
+  });
+  // Not even room for the revision: the older text goes all the same.
+  try { await replace(true); } catch { await replace(false).catch(() => undefined); }
 }
 
 export async function cacheDelete(key: string): Promise<void> {

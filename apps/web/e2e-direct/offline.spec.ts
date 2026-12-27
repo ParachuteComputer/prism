@@ -360,9 +360,24 @@ test("a device whose storage never answers holds up one waiting save, not the ot
   await ana.context.addInitScript(() => { IDBFactory.prototype.open = () => new EventTarget() as IDBOpenDBRequest; }); // as some phones do after a while in the background
   await ana.context.clock.install(); await ana.reopen(); await until("refused", () => refused > 0); await sleep(1000);
   expect((await api.stored(next.id)).body).toBe("After.\n");
-  await ana.page.clock.fastForward(16 * 60_000);
+  await ana.page.clock.fastForward(6_000);
   await until("the next one sent", async () => (await api.stored(next.id)).body === "After. More.\n");
+  await expect(ana.page.getByTestId("needs-review")).toHaveText("Needs review (1)"); // and I am told about the one that can't go
   await ana.context.close();
+});
+
+test("an answer to a save that keeps coming and never ends holds the others up for a quarter of an hour, not for good", async ({ browser }) => {
+  const endless = await api.make("Hang/Endless", "Endless.\n"), next = await api.make("Hang/Behind", "Behind.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`);
+  await waits(ana, endless, "Endless. More.\n", "k1", ""); await waits(ana, next, "Behind. More.\n", "k2", "");
+  const lines: ServerResponse[] = [], slow = createServer((q, s) => { if (mayAsk(q, s)) return; s.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }); s.write(" "); lines.push(s); });
+  await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
+  await ana.context.route(`**/api/records/${endless.id}**`, (r) => (r.request().method() === "PATCH" ? r.continue({ url: `http://127.0.0.1:${(slow.address() as AddressInfo).port}/` }) : r.fallback()));
+  await ana.context.clock.install(); await ana.reopen(); await until("begun", () => lines.length > 0);
+  for (let i = 0; i < 16; i++) { await sleep(200); expect((await api.stored(next.id)).body).toBe("Behind.\n"); await ana.page.clock.fastForward(50_000); for (const l of lines) l.write(" "); }
+  for (let i = 0; i < 3; i++) { await sleep(200); await ana.page.clock.fastForward(50_000); for (const l of lines) l.write(" "); } // never silent for a minute
+  await until("the next one sent", async () => (await api.stored(next.id)).body === "Behind. More.\n");
+  slow.closeAllConnections(); slow.close(); await ana.context.close();
 });
 
 for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404], ["asked for its history", 403], ["asked for an old version", 403]] as const) {
@@ -540,6 +555,20 @@ test("another tab connects to another vault, or anew: what this tab read before 
   await ana.context.close();
 });
 
+test("somebody else connects while I am at work in this tab: a long action stops there, and words typed since are kept under my name", async ({ browser }) => {
+  const root = await api.make("Late/Group", "Group.\n"), under = await Promise.all([1, 2, 3].map((n) => api.make(`Late/Group/${n}`, `Sub ${n}.\n`))), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.open(root.id); await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), under[0]!.id);
+  let go!: () => void, sent = 0; const held = new Promise<void>((r) => { go = r; });
+  await ana.context.route("**/api/records/**", async (r) => { if (r.request().method() !== "PATCH") return r.fallback(); sent++; const a = await r.fetch(); await held; await r.fulfill({ response: a }); });
+  const trashing = ana.page.evaluate((id) => (window as never as { prismClient: { trashPage(id: string): Promise<unknown> } }).prismClient.trashPage(id).then(() => "done", () => "stopped"), root.id); await until("begun", () => sent > 0);
+  const begun = sent, other = await somebodyElse(ana); go();
+  expect(await trashing).toBe("stopped"); expect(sent).toBe(begun);
+  // The editor files its words under what the client says its audience is: this tab's own person, not the one who came.
+  const kept = await ana.page.evaluate(async (id) => { const c = (window as never as { prismClient: { scope(): string; updateNote(id: string, p: object, o: object): Promise<unknown>; preserveDraft(id: string, text: string, audience: string): Promise<unknown> } }).prismClient, me = c.scope(); const said = await c.updateNote(id, { content: "Group. Mine.\n" }, { expectedScope: me }).then(() => 200, (e: { status?: number }) => e.status); await c.preserveDraft(id, "Group. Mine.\n", me); return said; }, root.id);
+  expect(kept).toBe(403); expect(await onDevice(other)).toMatch(new RegExp(`prism-direct:saves:[^=]*${ana.id}=.*Group\\. Mine\\.`));
+  await ana.context.close();
+});
+
 test("a save too large to keep leaves its revision: an answer from before it is not kept in its place", async ({ browser }) => {
   const rec = await api.make("Late/Huge", "Old.\n"), ana = await person(browser, stack, site, stack.people[0]); await written(ana.page);
   await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id, { fresh: true }), rec.id); // read, not kept
@@ -549,8 +578,15 @@ test("a save too large to keep leaves its revision: an answer from before it is 
   await written(ana.page); land(); await came; await written(ana.page);
   const pages = async () => (await copies(ana.page)).filter((k) => k.endsWith(`/notes/${rec.id}`));
   expect(await pages()).toEqual([]);
+  // No room even for the revision: an older text still goes.
+  const full = await api.make("Late/No room", "Older.\n");
+  await ana.context.unroute("**/api/records**"); await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), full.id); await until("kept", async () => (await copies(ana.page, "Older.")).length === 1);
+  await ana.page.evaluate(() => { const w = window as never as { put?: typeof IDBObjectStore.prototype.put }; w.put = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function () { this.transaction.abort(); throw new DOMException("full", "QuotaExceededError"); }; });
+  await ana.page.evaluate(([id, rev]) => (window as never as Writing).prismClient.updateNote(id!, { content: "Newer.\n", baseContent: "Older.\n", ifUpdatedAt: rev }), [full.id, full.updatedAt]);
+  await until("the older text went", async () => (await copies(ana.page, "Older.")).length === 0);
+  await ana.page.evaluate(() => { IDBObjectStore.prototype.put = (window as never as { put: typeof IDBObjectStore.prototype.put }).put; });
   // Asked for after the save, the page is kept again.
-  await ana.context.unroute("**/api/records**"); await ana.context.unroute(`**/api/records/${rec.id}`);
+  await ana.context.unroute(`**/api/records/${rec.id}`);
   await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), rec.id); await until("kept again", async () => (await pages()).length === 1);
   // And once signed out, not even the revision is left.
   await signOut(ana.page); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); expect(await onDevice(ana.page)).not.toContain(rec.id);

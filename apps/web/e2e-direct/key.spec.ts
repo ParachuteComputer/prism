@@ -85,6 +85,16 @@ test("a renewal the hub never answers is given up after a minute, and another ta
   expect((await stored(other))!.refresh).toBe("r1b");
 });
 
+test("a key that comes after that minute is still taken: the one before works no more", async ({ page, context }) => {
+  let answer!: (a: Answer) => void, asked = 0; const late = new Promise<Answer>((r) => { answer = r; });
+  await connected(page, site, () => { asked++; return late; });
+  await context.clock.install(); await page.reload(); await page.getByRole("button", { name: "Account menu" }).waitFor();
+  await put(page, held()); const first = read(page); await expect.poll(() => asked).toBe(1);
+  await context.clock.fastForward(61_000); await first;
+  answer(RENEWED); await expect.poll(async () => (await stored(page))?.refresh).toBe("r1b");
+  expect((await stored(page))?.ended).toBeUndefined();
+});
+
 test("somebody else's key never goes to this hub's live socket", async ({ page }) => {
   let answer!: (a: Answer) => void, asked = false;
   const waiting = new Promise<Answer>((r) => { answer = r; }), sent: string[] = [];

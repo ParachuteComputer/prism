@@ -6,7 +6,7 @@
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
 import { cacheDelete, cacheDeleteScope, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
-import { LATE, scope, session, vault } from "./hub";
+import { LATE, scope, session, stay, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
 const JSON_TYPE = "application/json", GONE = [403, 404, 410];
@@ -15,6 +15,7 @@ export const pageKey = (id: string) => `/notes/${encodeURIComponent(id)}`;
 
 /** Ask the vault; with no answer at all, this device's copy, and when it was kept. A refusal is a refusal: what it was about goes from here too. */
 export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ value: T; kept?: string }> {
+  stay(); // nor is another's copy shown
   const at = scope();
   let live: { value: T } | undefined, refused: unknown;
   try {
@@ -44,7 +45,7 @@ export async function about<T>(id: string, method: "GET" | "POST" | "PATCH" | "D
     // To a POST, "not there" may mean what it names (a version, a file): the page itself is asked.
     if (method === "POST") { if (e instanceof VaultRequestError && GONE.includes(e.status)) await about(id, "GET", "?include_body=false").catch(() => undefined); throw e; }
     // A save refused with 403 says nothing about reading, and a version that isn't there nothing about its page.
-    if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
+    if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await Promise.race([forgetPage(at, id), new Promise((r) => setTimeout(r, 5_000))]); // a device whose storage doesn't answer: the refusal is still told
     throw e;
   }
 }
