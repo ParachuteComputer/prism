@@ -397,6 +397,77 @@ for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved
   });
 }
 
+for (const status of [403, 404, 502]) for (const how of ["goes silent", "breaks off"] as const) {
+  test(status === 502 ? `a 502 that ${how} halfway is no answer: the kept page is shown` : `a page the vault refuses (${status}) goes from the device, though the refusal ${how} halfway through its words`, async ({ browser }) => {
+    const rec = await api.make(`Refused/${how} ${status}`, "Hornbeam.\n"), ana = await person(browser, stack, site, stack.people[0]);
+    await readable(ana, rec.id, "Hornbeam."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+    expect(await copies(ana.page, "Hornbeam.")).toHaveLength(1);
+    const half = createServer((q, s) => { if (mayAsk(q, s)) return; s.writeHead(status, { "content-type": "application/json", "content-length": "500", "access-control-allow-origin": "*" }); s.write('{"error":"'); if (how === "breaks off") setTimeout(() => s.destroy(), 200); });
+    await new Promise<void>((r) => half.listen(0, "127.0.0.1", r));
+    await ana.context.route(`**/api/records/${rec.id}**`, (r) => r.continue({ url: `http://127.0.0.1:${(half.address() as AddressInfo).port}/` }));
+    const said = await ana.page.evaluate((id) => (window as never as { prismClient: Client }).prismClient.getNote(id).then(() => "shown", (e: { status?: number }) => e.status), rec.id);
+    expect(said).toBe(status === 502 ? "shown" : status);
+    if (status !== 502) { expect(await copies(ana.page, "Hornbeam.")).toEqual([]); expect(await copies(ana.page, rec.id), "the kept list").toEqual([]); }
+    half.closeAllConnections(); half.close(); await ana.context.close();
+  });
+}
+
+test("a renewal whose answer is lost at a real hub: asked once more in time, and the access goes on", async ({ browser }) => {
+  const ana = await person(browser, stack, site, stack.people[0]); await ana.context.clock.install(); await ana.page.reload();
+  await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  let asked = 0; await ana.context.route("**/oauth/token", async (r) => { if (++asked > 1) return r.continue(); await r.fetch(); }); // done at the hub, and never heard of here
+  const old = await ana.page.evaluate((k) => { const s = JSON.parse(localStorage.getItem(k)!) as { refresh: string }; localStorage.setItem(k, JSON.stringify({ ...s, expires: 0 })); return s.refresh; }, KEY);
+  const reading = ana.page.evaluate(() => (window as never as { prismClient: Client }).prismClient.getVaultInfo().then(() => 200, (e: { status?: number }) => e.status));
+  await until("asked", () => asked === 1); await sleep(500); await ana.context.clock.fastForward(21_000);
+  expect(await reading).toBe(200); expect(asked).toBe(2);
+  const now = await ana.page.evaluate((k) => JSON.parse(localStorage.getItem(k)!) as { refresh: string; ended?: boolean }, KEY); expect(now.ended).toBeUndefined(); expect(now.refresh).not.toBe(old);
+  await ana.context.close();
+});
+
+for (const [choice, text] of [["Keep mine", "Rowan. Mine.\n"], ["Keep both", "Rowan. Theirs.\n\nRowan. Mine.\n"], ["Keep theirs", "Rowan. Theirs.\n"]] as const) {
+  test(`an answered question (${choice}) is what this device keeps, though nothing can be read after it`, async ({ browser }) => {
+    const rec = await api.make(`Answered/${text.length}`, "Rowan.\n"), ana = await person(browser, stack, site, stack.people[0]); await readable(ana, rec.id, "Rowan.");
+    let first = true, sent = false;
+    await ana.context.route(`**/api/records/${rec.id}**`, async (r) => {
+      if (r.request().method() !== "PATCH") return sent ? r.abort() : r.fallback(); // the network goes with the answer
+      if (first) { first = false; await api.write(rec, "Rowan. Theirs.\n"); return r.continue(); }
+      const a = await r.fetch(); sent = true; await r.fulfill({ response: a });
+    });
+    await ana.type("Rowan.", " Mine."); await ana.page.getByTestId("needs-review").click(); if (choice === "Keep theirs") sent = true; await ana.page.getByLabel(choice).check(); await ana.page.getByRole("button", { name: "Save page" }).click();
+    await until("stored", async () => (await api.stored(rec.id)).body === text);
+    const kept = async () => (await ana.page.evaluate(async (id) => { const db = await new Promise<IDBDatabase>((ok) => { const r = indexedDB.open("prism-read-cache"); r.onsuccess = () => ok(r.result); }); const all = await new Promise<Array<{ key: string; body: string }>>((ok) => { const r = db.transaction("bodies").objectStore("bodies").getAll(); r.onsuccess = () => ok(r.result as never); }); db.close(); return all.filter((x) => x.key.endsWith(`/notes/${id}`)).map((x) => (JSON.parse(x.body) as { content: string }).content); }, rec.id))[0];
+    await until("kept", async () => (await kept()) === text, 8000);
+    await ana.context.close();
+  });
+}
+
+test("a tag, and an older version put back: what the vault answered is what this device keeps", async ({ browser }) => {
+  const rec = await api.make("Answered/Tagged", "Aspen.\n"), ana = await person(browser, stack, site, stack.people[0]); await readable(ana, rec.id, "Aspen."); await api.write(rec, "Aspen, later.\n");
+  await until("read anew", async () => (await copies(ana.page, "Aspen, later.")).length === 1); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await ana.context.route(`**/api/records/${rec.id}?**`, (r) => r.abort()); await ana.context.route(`**/api/records/${rec.id}`, (r) => (r.request().method() === "GET" ? r.abort() : r.fallback()));
+  const kept = () => ana.page.evaluate(async (id) => { const n = await (window as never as { prismClient: { getNote(id: string): Promise<{ content: string; tags: string[] }> } }).prismClient.getNote(id); return [n.content, n.tags]; }, rec.id);
+  await ana.page.evaluate((id) => (window as never as { prismClient: { addTags(id: string, t: string[]): Promise<void> } }).prismClient.addTags(id, ["autumn"]), rec.id);
+  await expect.poll(kept).toEqual(["Aspen, later.\n", ["autumn"]]);
+  const now = await api.stored(rec.id); await ana.page.evaluate(([id, at]) => (window as never as { prismClient: { restoreNoteVersion(id: string, ix: number, at: string): Promise<unknown> } }).prismClient.restoreNoteVersion(id!, 0, at!), [rec.id, now.updatedAt]);
+  await until("put back", async () => (await api.stored(rec.id)).updatedAt !== now.updatedAt); const put = (await api.stored(rec.id)).body;
+  await expect.poll(async () => (await kept())[0]).toBe(put);
+  await ana.context.close();
+});
+
+test("a page moved, trashed or put back with the one above it is kept as it is now; one never opened here is not kept for that", async ({ browser }) => {
+  const top = await api.make("Lane", "Top.\n"), read = await api.make("Lane/Read", "Alder.\n"), never = await api.make("Lane/Never", "Sallow.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, read.id, "Alder."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await ana.context.route(`**/api/records/${read.id}**`, (r) => (r.request().method() === "GET" ? r.abort() : r.fallback())); // not read again: only what the change itself brought
+  type Pages = { movePage(id: string, to: object): Promise<unknown>; trashPage(id: string): Promise<unknown>; restoreFromTrash(id: string): Promise<unknown> };
+  const kept = () => ana.page.evaluate(async (id) => { const db = await new Promise<IDBDatabase>((ok) => { const r = indexedDB.open("prism-read-cache"); r.onsuccess = () => ok(r.result); }); const all = await new Promise<Array<{ key: string; body: string }>>((ok) => { const r = db.transaction("bodies").objectStore("bodies").getAll(); r.onsuccess = () => ok(r.result as never); }); db.close(); const n = JSON.parse(all.find((x) => x.key.endsWith(`/notes/${id}`))?.body ?? "{}") as { path?: string; tags?: string[] }; return [n.path, (n.tags ?? []).includes("prism-trashed")]; }, read.id);
+  await ana.page.evaluate((id) => (window as never as { prismClient: Pages }).prismClient.movePage(id, { newPath: "Road" }), top.id);
+  await expect.poll(kept).toEqual(["Road/Read", false]);
+  await ana.page.evaluate((id) => (window as never as { prismClient: Pages }).prismClient.trashPage(id), top.id); await expect.poll(kept).toEqual(["Road/Read", true]);
+  await ana.page.evaluate((id) => (window as never as { prismClient: Pages }).prismClient.restoreFromTrash(id), top.id); await expect.poll(kept).toEqual(["Road/Read", false]);
+  expect(await copies(ana.page, "Sallow.")).toEqual([]); expect((await api.stored(never.id)).path).toBe("Road/Never");
+  await ana.context.close();
+});
+
 /** Every kept answer waits for an idle moment: come after those, and after what they write. */
 const written = (page: Page) => page.evaluate(async () => {
   for (let i = 0; i < 5; i++) {

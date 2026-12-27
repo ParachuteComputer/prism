@@ -17,4 +17,4 @@ It prints the address to open and the file with two made-up logins. Ctrl-C delet
 5. **The end of a page.** Show `walkthrough/08-phone-end-of-page.png`, and the same in grey, `walkthrough/09-phone-greyscale.png`.
    "The bar at the bottom no longer covers the last line."
 6. **Signed out.** Show `walkthrough/11-phone-signed-out.png`.
-   "Sign out, and the pages are gone from the phone. The app still opens, and asks you to connect."
+   "Sign out, and the pages are gone from the phone. Words not sent yet stay for you. The app still opens, and asks you to connect."

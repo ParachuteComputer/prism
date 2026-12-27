@@ -2,7 +2,7 @@
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
 import { cacheMark } from "../offline/readCache";
 import { moved, scope, stay, vault, whose } from "./hub";
-import { about, current, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
+import { about, current, forgetPage, hold, type Hold, onlyThese, pageKey, readOr, readPage, saved, standing } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
 import { kept, own, park, save, unsent } from "./saves";
@@ -19,8 +19,8 @@ function see({ at, mark }: Hold, note: Note, asked = mark.at): Note {
   if (!counts || mark.generation === now) seen.set(key, { note, at: Date.now(), generation: mark.generation });
   return note;
 }
-/** This device just wrote it. `held`: taken when the write began, not when it ends. */
-const remember = (held: Hold, note: Note) => { see(held, note); void keepPage(held, note); return note; };
+/** This device writes it: kept, and what the next edit is built on. */
+const wrote = async (send: () => Promise<Note>) => { const held = hold(); return see(held, await saved(send, held)); };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -62,7 +62,7 @@ async function tree(): Promise<NoteTreeEntry[]> {
     cursor = page.next_cursor;
   }
 }
-const patch = (id: string, body: Record<string, unknown>) => about<Rec>(id, "PATCH", "", body);
+const patch = (id: string, body: Record<string, unknown>) => wrote(async () => toNote(await about<Rec>(id, "PATCH", "", body)));
 
 const records: VaultClient = {
   scope: whose,
@@ -83,19 +83,18 @@ const records: VaultClient = {
     const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(held, read, kept ? 0 : undefined); // a kept copy is no news
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
-  createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
+  createNote: (p) => wrote(async () => toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
     if (moved() || (options?.expectedScope !== undefined && options.expectedScope !== scope())) throw new VaultRequestError(403, "You are signed in as somebody else now.");
     const { content, path, metadata } = p;
-    let held = hold(), note: Note | undefined;
-    if (path !== undefined || metadata !== undefined) note = remember(held, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
+    let note: Note | undefined;
+    if (path !== undefined || metadata !== undefined) note = await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) });
     if (content !== undefined) {
-      held = hold();
-      const last = before(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
+      const held = hold(), last = before(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
       const rev = p.ifUpdatedAt ?? last.updatedAt!;
       // No text to compare with means "both sides changed everything": it asks, it never overwrites.
       note = await save(last, content, { rev, body: p.baseContent ?? (rev === last.updatedAt ? last.content : "") });
-      if (!(note as { _queued?: boolean })._queued) remember(held, note);
+      if (!(note as { _queued?: boolean })._queued) see(held, note); // `save` has kept it
     }
     return note ?? directVaultClient.getNote(id);
   },

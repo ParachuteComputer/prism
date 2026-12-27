@@ -14,7 +14,7 @@ import {
   type TrashListing,
 } from "@prism/core/pages";
 import { session, vault } from "./hub";
-import { about } from "./offline";
+import { about, saved, savedAlong } from "./offline";
 import { toNote, type Rec } from "./records";
 import { kept } from "./saves";
 import { writer, writers, type Stamp } from "./writers";
@@ -114,7 +114,7 @@ export function pagesOver(client: Host): Pages {
     },
     getNoteVersion: async (id, ix) => version(await about<Row>(id, "GET", `/versions/${ix}`)),
     restoreNoteVersion: async (id, ix, ifUpdatedAt) => {
-      try { return toNote(await about<Rec>(id, "POST", "/restore", { version_ix: ix, if_updated_at: ifUpdatedAt })); }
+      try { return await saved(async () => toNote(await about<Rec>(id, "POST", "/restore", { version_ix: ix, if_updated_at: ifUpdatedAt }))); }
       catch (e) { throw e instanceof VaultRequestError && e.status === 409 ? new HistoryConflictError() : e; }
     },
 
@@ -142,7 +142,7 @@ export function pagesOver(client: Host): Pages {
       if (clash) throw new PagesRequestError(409, "path_conflict", `A page already exists at ${clash.path}.`);
       const moved: MoveResult["moved"] = [];
       for (const s of steps) {
-        try { await about(s.id, "PATCH", "", { path: s.to, force: true }); }
+        try { await savedAlong(s.id, () => about<Rec>(s.id, "PATCH", "", { path: s.to, force: true })); }
         catch (e) {
           const unclear = noAnswer(e); // the answer was lost, not necessarily the move: look
           if (!unclear || (await client.getNote(s.id, { fresh: true }).catch(() => null))?.path !== s.to) {
@@ -193,7 +193,7 @@ export function pagesOver(client: Host): Pages {
       if (reason) throw new PagesRequestError(403, "protected", reason);
       const when = new Date().toISOString();
       let gone = 0;
-      for (const n of all) try { await about(n.id, "PATCH", "", { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true }); gone++; }
+      for (const n of all) try { await savedAlong(n.id, () => about<Rec>(n.id, "PATCH", "", { tags: { add: [TRASH_TAG] }, fields: { [TRASH_META.at]: when, [TRASH_META.by]: session()?.user ?? null, [TRASH_META.root]: id, [TRASH_META.path]: n.path }, force: true })); gone++; }
         catch (e) {
           const why = refusal(e);
           throw gone ? new PagesRequestError(503, "partial", `${gone} of ${all.length} pages went to the Trash. ${noAnswer(e) || !(why instanceof Error) ? "Then the vault stopped answering: move this page to Trash again to finish." : `Then: ${why.message}`}`) : why;
@@ -213,7 +213,7 @@ export function pagesOver(client: Host): Pages {
     restoreFromTrash: async (id) => {
       const all = [id, ...group(await trashed(), id)];
       const clear = Object.fromEntries(Object.values(TRASH_META).map((k) => [k, null]));
-      for (const one of all) await words(about(one, "PATCH", "", { tags: { remove: [TRASH_TAG] }, fields: clear, force: true }));
+      for (const one of all) await words(savedAlong(one, () => about<Rec>(one, "PATCH", "", { tags: { remove: [TRASH_TAG] }, fields: clear, force: true })));
       return { restored: all };
     },
     /** The vault's real delete, only for what is in the Trash now. (Its history still keeps the text; erasing that is the vault owner's own command.) */

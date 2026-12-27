@@ -43,12 +43,15 @@ properties, and making, moving or trashing a page.
      asked for before that brings it back, in any tab. What was kept since an answer was asked for,
      by any tab, is not replaced by an older text or list, and a page made since is not taken away by that list. A text that can't be
      kept (over 4 MB, or no room) leaves its revision in its place: the page is then not there offline, and an older text does not come back.
-  3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer.
-     Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
-     minute is given up, and the next tab asks (a key that comes later is still taken); whoever sends the waiting saves gives up on each request the same way, and on any one
+     Every save of a page's text, tags or properties (typing, a waiting save, an answered question, an older version put back; a page moved or trashed along with another only if it is kept already) goes through `saved` in `offline.ts`:
+     what the vault answered is what is kept.
+  3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer. A refusal's status
+     counts as soon as it is there, whether its words come or not; a server error (5xx) that breaks off is no answer. Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
+     minute is given up, and the next tab asks. In that minute it is asked for a second time after 20 seconds (at once if the answer broke off or was a 5xx; not at all once 25 seconds have gone by, as on a phone that slept), for a hub takes a token just used once more within half a
+     minute. The first may still answer; once the second gives a key, the first is broken off. An answer that comes after the turn writes nothing. Whoever sends the waiting saves gives up on each request the same way, and on any one
      text after a quarter of an hour.
   4. Who wrote a version is decided by the account id the vault stamped. "You" is my account and a sign-in this device remembers. A name an app
-     chose for itself always reads "… (app)", also when that name is Prism; for another account it reads "… (app), for someone else".
+     chose for itself always reads "… (app)" (an agent's key: "… (agent)"), also when that name is Prism; for another account it reads "… (app), for someone else".
 
   | Where page text, or a list of pages, is held | Whose it is, and when it goes |
   |---|---|
@@ -59,7 +62,8 @@ properties, and making, moving or trashing a page.
   | The calendar's list, recent searches, open folders (`localStorage`) | per account and vault; removed by the same clear |
   | Blocks written as Markdown (`pageMarkdown.ts`, memory) | by their own text: found only by whoever has that very block already |
   | Names of writers (`writers.ts`, memory, a minute) | per account and vault; names only |
-  | Unsent words and open questions (`prism-direct:saves:…`, `localStorage`) | per account, vault and access; not a cache: they stay until sent or discarded |
+  | Unsent words and open questions (`prism-direct:saves:…`, `localStorage`) | per account, vault and access; not a cache: they stay until sent or discarded, or until this site's data is cleared, by a person or by the browser |
+  | Favorites, pages opened last and open tabs (`localStorage`); the hub's address and the vault's name | per account and vault, page ids only; they stay after signing out |
   | The service worker's files | the app's own, nothing of a vault |
 
 - **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
@@ -73,11 +77,15 @@ properties, and making, moving or trashing a page.
 - **Who wrote it.** History says "You" for what you wrote in Prism on this device, also before you connected again: the
   device remembers the ids its sign-ins got (at most 100; ids, not keys). Any app can call itself Prism at a hub, so from another device your own edits
   read "Prism (app)", not "You", and another person's read "Prism (app), for someone else".
-- **A new version** is fetched beside the running one and starts with the next start, when no other tab is open. No page is reloaded by itself.
-- **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`.
+- **A new version** is fetched beside the running one and starts with the next start, when no other tab is open, at whatever address it is opened
+  (only on the way back from the hub is the sign-in finished first). No page is reloaded by itself.
+- **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`
+  (the build's `_redirects` says so to hosts that read it). Of its own, because the key is in this origin's `localStorage`: any script served there could read it.
+  Signing out without a network removes the key here, but can't end it at the hub.
   Serve `direct-sw.js` and `direct.html` without long caching. Keep the last version's `assets/` for a while: a tab left open may still ask for them.
 
 - **Trash is a tag** (`prism-trashed`), as in Prism with a server: Parachute's own delete removes a page's files at once.
+  "Delete forever" takes the page away, but its history in the vault still holds the text: erasing that is the vault owner's own command.
 - **Pages are Markdown.** What Markdown can't hold opens read-only with the reason (`unsafePage` in `packages/core/src/lib/markdown/pageMarkdown.ts`).
 - **What needs a Prism Server is left out**, not disabled: shared screens ask `hasPrismServer()` (`packages/core/src/lib/host/prismServer.ts`).
 
@@ -87,8 +95,8 @@ A static, installable **PWA** that mounts the same `@prism/core` UI as the Tauri
 desktop app and talks to a Prism Server, which holds the vault's key. Edit your vault
 from any browser (mobile included); share read-only note links.
 
-The parts below about a vault URL and token in the browser are from before the server and out of date;
-`docs/engineering/reference.md` is current. The
+Everything from "How it works" down is from before the server and out of date (a vault URL and token in the browser, the
+collaboration Worker): don't deploy by it. `docs/engineering/reference.md` is current. The
 desktop-only features (AI agent, Gmail, Calendar, Matrix, Notion, GitHub sync)
 degrade gracefully; this build covers the vault-native core: editor, wikilinks,
 graph, dashboards, search, and full note CRUD.

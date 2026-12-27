@@ -45,7 +45,9 @@ if (process.env.PRISM_SHOTS === "1") {
       await ben.open(plan.id); await controlled(ben.page); await sleep(3000); await ben.offline(true); await ben.reopen(plan.id);
       await expect(ben.editor).toContainText("Ask about the gate"); await expect(ben.page.getByTestId("direct-bar")).toContainText("Offline"); await shot(ben.page, "06-phone-offline");
       await ben.type("Ask about the gate", " (from the garden, offline)"); await expect(ben.page.getByTestId("waiting")).toHaveText("1 waiting to send"); await shot(ben.page, "07-phone-offline-edit");
-      await ben.page.locator(".document-writing-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight)); await shot(ben.page, "08-phone-end-of-page");
+      await ben.page.locator(".document-writing-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight));
+      const [bar, end] = [(await ben.page.getByTestId("direct-bar").boundingBox())!, (await ben.editor.locator(":scope > *").last().boundingBox())!]; expect(end.y + end.height).toBeLessThanOrEqual(bar.y);
+      await shot(ben.page, "08-phone-end-of-page");
       await ben.page.evaluate(() => { document.documentElement.style.filter = "grayscale(1)"; }); await shot(ben.page, "09-phone-greyscale"); await ben.page.evaluate(() => { document.documentElement.style.filter = ""; });
       await ben.offline(false); await until("sent", async () => (await api.stored(plan.id)).body.includes("(from the garden, offline)")); await expect(ben.page.getByTestId("waiting")).toHaveCount(0); await shot(ben.page, "10-phone-sent");
       await ben.page.getByRole("navigation", { name: "Mobile workspace" }).getByRole("button", { name: "Notes" }).click(); await signOut(ben.page); await ben.page.getByRole("button", { name: "Connect to Parachute" }).waitFor();

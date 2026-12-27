@@ -78,6 +78,8 @@ export async function signIn(hubAddress: string, vault: string): Promise<void> {
   location.assign(`${hub}/oauth/authorize?${new URLSearchParams({ client_id: attempt.clientId, redirect_uri: redirect(), response_type: "code", scope: `vault:${vault}:read vault:${vault}:write`, code_challenge: challenge, code_challenge_method: "S256", state: attempt.state })}`);
 }
 
+/** Is this address the hub's answer to a sign-in begun in this tab? */
+export const comesBack = () => { const q = new URLSearchParams(location.search), begun = get<Attempt>(sessionStorage, ATTEMPT); return (q.has("code") || q.has("error")) && !!begun && q.get("state") === begun.state; };
 /** Back from the hub with a code? Trade it for this person's key. */
 export async function finishSignIn(): Promise<void> {
   const query = new URLSearchParams(location.search);
@@ -97,9 +99,16 @@ const good = (s: Session | null, refused?: string) => s && s.access !== refused 
 
 const revoke = (who: Pick<Session, "hub" | "clientId">, token: string) => fetch(`${who.hub}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ client_id: who.clientId, token }), signal: AbortSignal.timeout(5_000), keepalive: true }).then(() => undefined, () => undefined);
 
-async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>, signal: AbortSignal): Promise<Session> {
+interface Heard { ok: boolean; status: number; said: { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null }
+/** The hub's answer to one question for a key. Nothing is written yet. */
+async function hear(who: Pick<Session, "hub" | "clientId">, grant: Record<string, string>, signal: AbortSignal): Promise<Heard> {
   const r = await fetch(`${who.hub}/oauth/token`, { method: "POST", signal, body: new URLSearchParams({ client_id: who.clientId, ...grant }) });
-  const said = (await r.json().catch(() => null)) as { access_token?: string; refresh_token?: string; expires_in: number; error?: string } | null;
+  return { ok: r.ok, status: r.status, said: (await r.json().catch(() => null)) as Heard["said"] };
+}
+/** What an answer comes to: the key in it is this person's, or their access is over, or it says nothing yet. */
+async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: string }, grant: Record<string, string>, signal: AbortSignal, heard?: Heard): Promise<Session> {
+  const r = heard ?? (await hear(who, grant, signal)), said = r.said;
+  const inTurn = () => { if (signal.aborted) throw new VaultRequestError(LATE, NO_KEY); }; // given up, and the lock may be another's by now: nothing of this answer is written
   // Connected again, or signed out, in another tab while the hub was thinking: this answer is about a
   // grant nobody holds any more, and touches nothing.
   const now = session(), renewing = grant.grant_type === "refresh_token";
@@ -109,15 +118,17 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
     if (same && good(now)) return now;
     throw new VaultRequestError(same ? 503 : 401, same ? "The key changed meanwhile." : "Signed out.");
   }
+  inTurn();
   if (!r.ok || !said?.access_token) {
     const over = !r.ok && OVER.includes(said?.error ?? "");
     if (over && renewing) { void clearReadCache(); localStorage.setItem(SESSION, JSON.stringify({ ...now, ended: true })); window.dispatchEvent(new Event("storage")); }
-    throw new VaultRequestError(over ? 401 : 503, `The hub did not give a key (${said?.error ?? r.status}).`);
+    throw new VaultRequestError(over ? 401 : 503, r.ok ? CUT : `The hub did not give a key (${said?.error ?? r.status}).`);
   }
   const claims = claimsOf(said.access_token);
   const next: Session = { hub: who.hub, vault: who.vault, clientId: who.clientId, access: said.access_token, refresh: said.refresh_token ?? grant.refresh_token!, expires: Date.now() + said.expires_in * 1000, user: claims.sub };
   const before = scope();
   if (!renewing) await clearReadCache(); // access given anew: nothing kept under what was given before is shown again
+  inTurn();
   localStorage.setItem(SESSION, JSON.stringify(next));
   if (renewing && scope() !== before) { void clearReadCache(); window.dispatchEvent(new Event("storage")); } // renewed with other access than this page was read with: say so
   remember(next);
@@ -125,7 +136,26 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   return next;
 }
 
-/** A key good for the next half minute. One tab renews at a time: a refresh token works once. Nobody holds the lock, or waits for it, longer than a minute. */
+/** Renewed inside one turn of the lock, a minute at most. A refresh token works once, but a hub takes the one just used again
+ *  within half a minute (and only that once): lost, or silent for 20 seconds, it is asked a second time. The first may still answer.
+ *  With two answers the second counts: giving it, the hub ended the first one's token. */
+const renew = (s: Session): Promise<Session> => inTime(async (signal) => {
+  const grant = { grant_type: "refresh_token", refresh_token: s.refresh }, begun = Date.now(), enough = new AbortController();
+  const ask = (until: AbortSignal) => { const all = hear(s, grant, until); return { all, some: all.catch(() => null) }; };
+  const wait = (ms: number) => new Promise<null>((go) => setTimeout(go, ms, null)), nearlyOver = wait(55_000), key = (h: Heard | null) => !!h?.said?.access_token;
+  signal.addEventListener("abort", () => enough.abort()); // not AbortSignal.any: Safari has it only since 17.4
+  const first = ask(enough.signal), one = await Promise.race([first.some, wait(20_000)]);
+  // A key or a refusal: that is it. (A 5xx or an answer with no key: the hub may have used the token all the same.)
+  if (one && (key(one) || (!one.ok && one.status < 500))) return take(s, grant, signal, one);
+  // Not asked again: a token this device no longer holds, or too late for the hub (a phone that slept): that would end the access.
+  if (session()?.refresh !== s.refresh || Date.now() - begun > 25_000) return take(s, grant, signal, await first.all);
+  const second = ask(signal), two = await Promise.race([second.some, nearlyOver]);
+  if (key(two)) enough.abort(); // reaching the hub only now, the first would end the second one's token
+  if (key(two) || (two && OVER.includes(two.said?.error ?? ""))) return take(s, grant, signal, two!);
+  const late = await Promise.race([first.some, nearlyOver]);
+  return take(s, grant, signal, key(late) ? late! : two ?? await second.all);
+}, undefined, NO_KEY);
+/** A key good for the next half minute. One tab renews at a time. Nobody holds the lock, or waits for it, longer than a minute, and what comes after that is not written. */
 export async function key(refused?: string): Promise<string> {
   const now = session();
   if (now?.ended) throw new VaultRequestError(401, "Your access ended."); // until connected again; the old key may still open the vault for some minutes
@@ -133,9 +163,7 @@ export async function key(refused?: string): Promise<string> {
   return navigator.locks.request("prism-direct:key", { signal: AbortSignal.timeout(60_000) }, async () => {
     const s = session();
     if (!s || s.ended) throw new VaultRequestError(401, s ? "Your access ended." : "Signed out.");
-    // Given up after a minute, not broken off: a new key that comes later is still taken, for the old one works no more. (Broken off
-    // after four: one renewal a minute, and a browser keeps six connections to a hub.)
-    return good(s, refused) ? s.access : (await inTime(() => take(s, { grant_type: "refresh_token", refresh_token: s.refresh }, AbortSignal.timeout(240_000)), undefined, NO_KEY)).access;
+    return good(s, refused) ? s.access : (await renew(s)).access;
   }).catch((e) => { throw e instanceof DOMException && e.name === "TimeoutError" ? new VaultRequestError(LATE, NO_KEY) : e; });
 }
 
@@ -152,7 +180,7 @@ export async function signOut(): Promise<void> {
 
 /** No answer in time: the request may have been done, or not. */
 export const LATE = 504;
-const NO_KEY = "The hub did not answer.";
+const NO_KEY = "The hub did not answer.", CUT = "The hub's answer held no key.";
 /** The one time limit of every request to the vault or for a key, on its beginning and on each part of its answer: a minute
  *  without a word (longer for much to send on a slow line) is no answer, and nothing waits behind it for good. A race, not
  *  only the signal: a request to the vault may be waiting for its key. */
@@ -192,10 +220,15 @@ export async function vault<T>(method: string, path: string, json?: unknown): Pr
   const who = scope(), form = json instanceof FormData, body = json === undefined || form ? json : JSON.stringify(json);
   const r = await request(path, { method, body, headers: form || body === undefined ? {} : { "content-type": "application/json" } }), words = new TextDecoder();
   let text = "";
-  if (r.body) { const { next } = partsOf(r); for (let part = await next(); !part.done; part = await next()) text += words.decode(part.value, { stream: true }); }
-  text += words.decode();
+  const parts = r.body && partsOf(r), reading = async () => { if (parts) for (let part = await parts.next(); !part.done; part = await parts.next()) text += words.decode(part.value, { stream: true }); text += words.decode(); return true; };
+  // The status decides, not the words: a refusal stands whether they come or not. Why a write was refused is waited for a moment.
+  let whole = true;
+  if (r.ok) await reading();
+  else if ([401, 403, 404, 410].includes(r.status)) parts?.stop();
+  else { whole = await Promise.race([reading().catch(() => false), new Promise<boolean>((go) => setTimeout(go, 5_000, false))]); if (!whole) parts?.stop(); }
   // Read for somebody who is gone, or with access that ended meanwhile: nobody's any more, on screen or on the device.
   if (method === "GET" && (scope() !== who || session()?.ended)) throw new VaultRequestError(401, "Your access ended.");
+  if (r.status >= 500 && !whole) throw new VaultRequestError(LATE, "The vault's answer broke off."); // it fell over while it spoke: no answer, and no refusal
   if (!r.ok) throw new VaultRequestError(r.status, `${method} ${path.split("?")[0]}: ${r.status} ${text.slice(0, 300)}`);
   return (text ? JSON.parse(text) : undefined) as T;
 }

@@ -5,7 +5,7 @@
  * edits still name the revision they were typed on, and the vault judges them.
  */
 import { VaultRequestError, type Note } from "@prism/core/shell";
-import { cacheDelete, cacheDeleteScope, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
+import { cacheDelete, cacheDeleteScope, cacheGet, cacheMark, cachePut, clearReadCache, flushPendingCacheWrites, forgetCachedNote, readThrough, reconcileCachedNotes, refusedSince, setProtectedCacheKeys, sweepReadCache } from "../offline/readCache";
 import { LATE, scope, session, stay, vault } from "./hub";
 import { toNote, type Rec } from "./records";
 
@@ -60,6 +60,11 @@ export async function keepPage({ at, mark }: Hold, note: Note): Promise<void> {
   if (at && scope() === at && !session()?.ended) await cachePut(key, JSON.stringify(plain), JSON_TYPE, mark, changedAt);
   if (scope() !== at) await cacheDelete(key);
 }
+/** THE way a save goes to the vault, whoever makes it (typing, a waiting save, an answered question, a tag, an older version put back):
+ *  what came back is what this device keeps. */
+export async function saved<T extends Note>(send: () => Promise<T>, held = hold()): Promise<T> { const note = await send(); void keepPage(held, note); return note; }
+/** The same for a page that goes along with another (a move, the Trash): one that is not kept here is not kept for that. */
+export async function savedAlong(id: string, send: () => Promise<Rec>): Promise<void> { const held = hold(), note = toNote(await send()); void cacheGet(`${held.at}|${pageKey(id)}`).then((there) => (there ? keepPage(held, note) : undefined)); }
 const others = new BroadcastChannel("prism-direct:refused"); // a tab may have asked for the page before this one was refused it
 others.onmessage = (e: MessageEvent<{ at: string; id: string }>) => void forgetHere(e.data.at, e.data.id);
 /** The copy of the page, its row in the kept list, and its event in the calendar's own list. */

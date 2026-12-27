@@ -3,6 +3,8 @@
  * it is fetched beside the running one and starts with the next start. A page that is on screen is
  * never reloaded and never loses the files it came with.
  */
+import { comesBack } from "./hub";
+
 export type Update = "" | "ready" | "other-tabs";
 let state: Update = "";
 const listeners = new Set<() => void>();
@@ -17,7 +19,7 @@ const within = <T,>(ms: number, work: Promise<T>) => Promise.race([work, new Pro
 /** Before anything is on screen: is a newer version waiting? Then start as that one. False: go on with this one. */
 export async function startNewest(): Promise<boolean> {
   const sw = workers();
-  if (!sw || location.search) return false; // back from the hub with a code: that comes first
+  if (!sw || comesBack()) return false; // back from the hub with a code: that comes first. Any other address starts the newest
   try {
     const waiting = (await sw.getRegistration())?.waiting;
     if (!waiting) return false;
@@ -39,6 +41,7 @@ export function keepApp(): void {
   if (!sw) return;
   sw.register("/direct-sw.js", { updateViaCache: "none" }).then((reg) => {
     const watch = (next: ServiceWorker | null) => next?.addEventListener("statechange", () => { if (next.state === "installed" && reg.active) say("ready"); });
+    if (reg.waiting && reg.active && !state) say("ready"); // it was waiting already, and this start went on without it
     watch(reg.installing);
     reg.addEventListener("updatefound", () => watch(reg.installing));
     // Loaded while the first worker was still starting, or by a forced reload: this page has no worker yet. One is there now.

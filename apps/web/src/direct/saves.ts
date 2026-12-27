@@ -7,7 +7,7 @@
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
 import { LATE, moved, personOf, readsAll, scope, session, whose } from "./hub";
-import { about, hold, keepPage, readPage as read } from "./offline";
+import { about, readPage as read, saved } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -36,8 +36,9 @@ function keep(at: string, change: (k: Kept) => Kept): void { localStorage.setIte
 const isText = (note: Note) => ["document", "note", "briefing", "project", "task", "bioregion-entity"].includes(inferContentType(note));
 export const mergeOf = (r: Review): Merge => (r.merges ? merge3(r.mine, r.base, r.theirs) : { clean: false, parts: [{ mine: r.mine, base: r.base, theirs: r.theirs }] });
 
-/** Send one text. Returns the page as stored; `_merged` when it holds somebody else's edit too. */
-async function deliver(at: string, w: Waiting, over = () => false): Promise<Note & { _merged?: boolean }> {
+/** Send one text. Returns the page as stored, and kept here; `_merged` when it holds somebody else's edit too. */
+const deliver = (at: string, w: Waiting, over = () => false) => saved(() => send(at, w, over));
+async function send(at: string, w: Waiting, over: () => boolean): Promise<Note & { _merged?: boolean }> {
   let text = w.mine, rev = w.base.rev;
   // Saved after all (the person typed on until it fitted): an earlier question about it is over.
   const settled = () => { if (kept(at).reviews.some((r) => r.key === w.key)) answered(at, w.key); };
@@ -51,7 +52,7 @@ async function deliver(at: string, w: Waiting, over = () => false): Promise<Note
     } catch (error) {
       if (!(error instanceof VaultRequestError) || error.status !== 409) throw error;
     }
-    const now = await read(w.note.id);
+    const now = await saved(() => read(w.note.id)); // kept: "Keep theirs" sends nothing, and this is the page then
     if (over()) throw new VaultRequestError(LATE, "Not sent in time."); // given up, and sent again since: no question about it from here
     if (now.content === text) settled();
     if (now.content === text) return text === w.mine ? now : { ...now, _merged: true }; // it had landed; only the answer was lost
@@ -189,7 +190,6 @@ export function flush(): Promise<void> {
     for (;;) {
       const next = kept(at).waiting.find((w) => !passed.has(w.key));
       if (!next) { if (retry && navigator.onLine) later(); return; }
-      const held = hold();
       let done: (Note & { _merged?: boolean }) | null = null;
       try { done = await atMost(15 * 60_000, (over) => deliver(at, next, over)); }
       catch (error) {
@@ -208,7 +208,6 @@ export function flush(): Promise<void> {
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
-      if (done) void keepPage(held, done);
       noteChanged(next.note.id);
     }
   });

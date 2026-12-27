@@ -77,22 +77,60 @@ test("a renewal the hub never answers is given up after a minute, and another ta
   await context.clock.install(); for (const p of [page, other]) await p.reload(); // both under the test's clock
   await page.getByRole("button", { name: "Account menu" }).waitFor(); await other.getByRole("button", { name: "Account menu" }).waitFor();
   await put(page, held()); const first = tags(page); await expect.poll(() => asked).toBe(1);
+  await context.clock.fastForward(21_000); await expect.poll(() => asked).toBe(2); // once more, while the hub still takes the same token again
   const second = tags(other); await expect.poll(() => other.evaluate(async () => (await navigator.locks.query()).pending?.filter((l) => l.name === "prism-direct:key").length ?? 0)).toBeGreaterThan(0); // it waits its turn
-  await context.clock.fastForward(61_000);
-  expect(await first).toBe(504); await second;
+  await context.clock.fastForward(41_000);
+  expect(await first).toBe(504); expect(asked).toBe(2); await second;
   const said: unknown[] = []; void tags(other).then((s) => said.push(s));
   await expect.poll(() => said, { timeout: 15_000 }).toEqual([200]);
   expect((await stored(other))!.refresh).toBe("r1b");
 });
 
-test("a key that comes after that minute is still taken: the one before works no more", async ({ page, context }) => {
-  let answer!: (a: Answer) => void, asked = 0; const late = new Promise<Answer>((r) => { answer = r; });
-  await connected(page, site, () => { asked++; return late; });
+for (const [what, again, want] of [["the second question stays without one", null, "r1b"], ["the second gets one too: that is the token the hub still takes", "r1c", "r1c"]] as const) test(`a hub that takes 45 seconds: its key is taken; ${what}`, async ({ page, context }) => {
+  let answer!: (a: Answer) => void, asked = 0; const slow = new Promise<Answer>((r) => { answer = r; });
+  await connected(page, site, () => (++asked === 1 ? slow : again ? slow.then(() => ({ status: 200, body: JSON.stringify({ access_token: jwt("ana"), refresh_token: again, expires_in: 900 }) })) : new Promise<Answer>(() => undefined)));
+  await context.clock.install(); await page.reload(); await page.getByRole("button", { name: "Account menu" }).waitFor();
+  await put(page, held()); const reading = read(page); await expect.poll(() => asked).toBe(1);
+  await context.clock.fastForward(21_000); await expect.poll(() => asked).toBe(2);
+  const heard = page.waitForResponse((r) => r.url().endsWith("/oauth/token")); await context.clock.fastForward(24_000); answer(RENEWED); await heard;
+  if (!again) await context.clock.fastForward(12_000); // the first key is held until the turn is nearly over, for the second to come
+  expect(await reading).toBe("ok"); expect((await stored(page))!.refresh).toBe(want);
+});
+
+test("a second question that got its key breaks the first one off: reaching the hub later, it would end that key", async ({ page, context }) => {
+  let asked = 0; const broken: string[] = []; page.on("requestfailed", (r) => { if (r.url().endsWith("/oauth/token")) broken.push(r.url()); });
+  await connected(page, site, () => (++asked === 1 ? new Promise<Answer>(() => undefined) : Promise.resolve(RENEWED)));
+  await context.clock.install(); await page.reload(); await page.getByRole("button", { name: "Account menu" }).waitFor();
+  await put(page, held()); const reading = read(page); await expect.poll(() => asked).toBe(1); await context.clock.fastForward(21_000);
+  expect(await reading).toBe("ok"); expect((await stored(page))!.refresh).toBe("r1b"); await expect.poll(() => broken.length).toBe(1);
+});
+
+test("a phone that slept past the hub's half minute doesn't ask again: the first answer is waited for", async ({ page, context }) => {
+  let answer!: (a: Answer) => void, asked = 0; const waiting = new Promise<Answer>((r) => { answer = r; });
+  await connected(page, site, () => (++asked === 1 ? waiting : Promise.resolve(REFUSED)));
+  await context.clock.install(); await page.reload(); await page.getByRole("button", { name: "Account menu" }).waitFor();
+  await put(page, held()); const reading = read(page); await expect.poll(() => asked).toBe(1); await context.clock.fastForward(40_000);
+  answer(RENEWED); expect(await reading).toBe("ok"); expect(asked).toBe(1); expect((await stored(page))!.refresh).toBe("r1b");
+});
+
+test("a hub that falls over while it answers may have used the token: it is asked again at once", async ({ page }) => {
+  let asked = 0; await connected(page, site, async () => (++asked === 1 ? { status: 502, body: "<h1>Bad gateway</h1>" } : RENEWED));
+  await put(page, held()); expect(await read(page)).toBe("ok"); expect(asked).toBe(2); expect((await stored(page))!.refresh).toBe("r1b");
+});
+
+for (const [what, late, now] of [["key", RENEWED, "r1"], ["refusal", REFUSED, "r1"]] as const) test(`a ${what} that comes after its turn is over changes nothing`, async ({ page, context }) => {
+  let answer!: (a: Answer) => void, asked = 0; const waiting = new Promise<Answer>((r) => { answer = r; });
+  await connected(page, site, () => { asked++; return waiting; });
+  // Not even one the browser hands over although it was broken off.
+  await page.addInitScript(() => { const real = window.fetch; window.fetch = async (at, init) => {
+    if (!String(at).endsWith("/oauth/token")) return real(at, init);
+    const r = await real(at, { ...init, signal: undefined }), json = r.json.bind(r); r.json = async () => { const said: unknown = await json(); setTimeout(() => { document.body.dataset.heard = String(Number(document.body.dataset.heard ?? 0) + 1); }); return said; }; return r;
+  }; });
   await context.clock.install(); await page.reload(); await page.getByRole("button", { name: "Account menu" }).waitFor();
   await put(page, held()); const first = read(page); await expect.poll(() => asked).toBe(1);
-  await context.clock.fastForward(61_000); await first;
-  answer(RENEWED); await expect.poll(async () => (await stored(page))?.refresh).toBe("r1b");
-  expect((await stored(page))?.ended).toBeUndefined();
+  await context.clock.fastForward(21_000); await expect.poll(() => asked).toBe(2); await context.clock.fastForward(41_000); await first;
+  answer(late); await expect(page.locator("body")).toHaveAttribute("data-heard", "2"); // both read to the end, and what followed on them done
+  const s = await stored(page); expect(s?.refresh).toBe(now); expect(s?.ended).toBeUndefined();
 });
 
 test("somebody else's key never goes to this hub's live socket", async ({ page }) => {

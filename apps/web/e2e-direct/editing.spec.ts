@@ -458,7 +458,8 @@ test("22j. a page that moved on while newer words met a second question never go
 test("22k. …nor when that second question comes while the page is slowly being read", async () => {
   const rec = await clash("Garden/Slow read"); let slow = false, held = 0, asks = 0, moved = false; const go: Array<() => void> = [], free = [0, 1].map(() => new Promise<void>((ok) => { go.push(ok); }));
   await ben.page.route("**/api/records/*", async (r) => {
-    if (r.request().method() === "PATCH") { slow = ++asks === 1; return r.continue(); }
+    // Slow from when the answer to the question is stored: a read asked for before that, for another reason, is not the one meant.
+    if (r.request().method() === "PATCH") { const nth = ++asks; if (nth > 1) { slow = false; return r.continue(); } const done = await r.fetch(); slow = true; return r.fulfill({ response: done }); }
     if (!slow || !r.request().url().includes(rec.id)) return r.continue();
     held++; const wait = free[moved ? 1 : 0], was = await r.fetch(); await wait; await r.fulfill({ response: was }).catch(() => undefined); // the page as it was when it was asked for
   });

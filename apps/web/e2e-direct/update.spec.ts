@@ -62,6 +62,35 @@ test("a new version while somebody types: nothing is interrupted or lost, it say
   } finally { await ana.context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+for (const at of ["/?hub=https%3A%2F%2Fhub.example&vault=garden", "/?code=left-over&state=nobody"]) test(`opened at ${at}: Update brings the new version there too`, async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), context = await browser.newContext(), page = await context.newPage();
+  try {
+    await page.goto(moving.origin); await controlled(page); newVersion(dir, "second");
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
+    await until("waiting", () => page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting)));
+    await page.goto(moving.origin + at);
+    await until("the new version", async () => (await version(page).catch(() => "")) === "second");
+    if (at.includes("hub=")) { expect(new URL(page.url()).search).toBe(at.slice(1)); await expect(page.getByLabel("Hub address")).toHaveValue("https://hub.example"); }
+  } finally { await context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a new version that waits while somebody comes back from the hub: signed in first, and then told", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
+  const moving = await serveSite(dir), ana = await person(browser, stack, moving, stack.people[0], undefined, { worker: true });
+  try {
+    await controlled(ana.page); newVersion(dir, "second");
+    await ana.page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r!.update()).then(() => undefined));
+    await until("waiting", () => ana.page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => !!r!.waiting)));
+    // At the hub meanwhile: the page that comes back is opened by the version that runs.
+    await ana.page.evaluate((k) => { const s = JSON.parse(localStorage.getItem(k)!) as { hub: string; vault: string; clientId: string }; sessionStorage.setItem("prism-direct:sign-in", JSON.stringify({ hub: s.hub, vault: s.vault, clientId: s.clientId, verifier: "v", state: "mine", hash: "" })); }, "prism-direct:session");
+    await ana.page.goto(`${moving.origin}/?error=access_denied&state=mine`);
+    await expect(ana.page.getByTestId("new-version")).toContainText("A new version is ready."); expect(await version(ana.page)).toBe("first");
+    await ana.page.getByTestId("new-version").getByRole("button", { name: "Update" }).click();
+    await until("the new version", async () => (await version(ana.page).catch(() => "")) === "second");
+  } finally { await ana.context.close(); await moving.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a broken deploy is not installed: a missing file answered with the start page leaves the version that works", async ({ browser }) => {
   const dir = mkdtempSync(join(tmpdir(), "prism-direct-site.")); cpSync(BUILT, dir, { recursive: true });
   const moving = await serveSite(dir, { startPage: true }), context = await browser.newContext(), page = await context.newPage();

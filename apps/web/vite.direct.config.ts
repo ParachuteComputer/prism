@@ -52,6 +52,7 @@ function installable(): Plugin {
         // "/" and "/direct" are how static hosts also serve direct.html.
         const build = { version: hash.digest("hex").slice(0, 16), pages: ["/", "/direct", "/direct.html"], first, later, entry: [...new Set(String(html.source).match(/\/assets\/[^"']+/g) ?? [])] };
         this.emitFile({ type: "asset", fileName: "direct.webmanifest", source: manifest });
+        this.emitFile({ type: "asset", fileName: "_redirects", source: "/    /direct   200\n" }); // not public/_redirects: that one sends everything to the other app's index.html
         this.emitFile({ type: "asset", fileName: "direct-sw.js", source: worker.replace("= __BUILD__", () => `= ${JSON.stringify(build)}`) });
       },
     },
