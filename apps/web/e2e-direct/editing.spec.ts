@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { expect, test, type Route } from "@playwright/test";
 import { person, signOut, until, type Someone } from "./people";
 import { samplePage } from "./sample";
+import { scopeAt } from "./scripted";
 import { serveSite, type Site } from "./site";
 import { recordsApi, sleep, startParachute, type Api, type Rec, type Stack } from "./stack";
 
@@ -290,7 +291,7 @@ test("20. signed out elsewhere while a save is on its way: the text stays under 
   await first(ben, async (r) => { await ben.page.evaluate(() => localStorage.removeItem("prism-direct:session")); await r.abort(); });
   await ben.type("One.", " Elsewhere.");
   const where = await until("kept", () => ben.page.evaluate(() => Object.entries(localStorage).find(([k, v]) => k.startsWith("prism-direct:saves:") && v.includes("One. Elsewhere."))?.[0]));
-  assert.ok(where!.endsWith(ben.id), where);
+  assert.equal(where, `prism-direct:saves:${scopeAt(stack.hub, "garden", ben.id)}`);
   await open(ben); await ben.page.evaluate((s) => localStorage.setItem("prism-direct:session", s!), was); await ben.open(rec.id);
   await until("sent after signing in", async () => (await stored(rec.id)).body === "One. Elsewhere.\n");
 });

@@ -6,8 +6,8 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { LATE, moved, personOf, readsAll, scope, session, whose } from "./hub";
-import { about, readPage as read, saved } from "./offline";
+import { key, LATE, moved, personOf, readsAll, scope, session, whose } from "./hub";
+import { about, readPage as read, saved, Unseen } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
 
@@ -50,6 +50,7 @@ async function send(at: string, w: Waiting, over: () => boolean): Promise<Note &
       if (!over()) settled(); // given up: a question under this key may be about newer words
       return text === w.mine ? note : { ...note, _merged: true };
     } catch (error) {
+      if (error instanceof Unseen) { if (!over()) settled(); return { ...w.note, content: text, updatedAt: rev, ...(text === w.mine ? {} : { _merged: true }) }; } // stored: these are my words, on the revision I knew
       if (!(error instanceof VaultRequestError) || error.status !== 409) throw error;
     }
     const now = await saved(() => read(w.note.id)); // kept: "Keep theirs" sends nothing, and this is the page then
@@ -190,13 +191,14 @@ export function flush(): Promise<void> {
     for (;;) {
       const next = kept(at).waiting.find((w) => !passed.has(w.key));
       if (!next) { if (retry && navigator.onLine) later(); return; }
+      // No key is no page's fault: the others get none either, and each would use up the hub's patience with the same token.
+      try { await key(); } catch (error) { if (navigator.onLine && !(error instanceof VaultRequestError && error.status === 401)) later(); return; }
       let done: (Note & { _merged?: boolean }) | null = null;
       try { done = await atMost(15 * 60_000, (over) => deliver(at, next, over)); }
       catch (error) {
         const status = error instanceof VaultRequestError ? error.status : 0;
         if (status === 401) return; // signed out by the hub: signing in again sends it
-        if (error instanceof TypeError) { if (navigator.onLine) later(); return; } // no connection: nothing else gets through either
-        if (!status || status === 408 || status === 429 || status >= 500) { passed.add(next.key); retry = true; continue; } // or an answer that made no sense
+        if (!status || status === 408 || status === 429 || status >= 500) { if (!navigator.onLine) return; /* back online sends it */ passed.add(next.key); retry = true; continue; } // no answer, a connection that broke off, or an answer that made no sense: the next one may get through
         if (status !== 409) { // the vault said no: the text stays here
           passed.add(next.key);
           const problem = REFUSED[status] ?? `The vault refused this save (${status}).`;

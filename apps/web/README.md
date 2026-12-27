@@ -40,7 +40,7 @@ properties, and making, moving or trashing a page.
      person). What was read belongs to a generation, an account, a vault and an access; under any other it is not shown and not written.
      The table below says how each place holds to that.
   2. A page the vault refuses (403, 404, 410) goes from the kept pages, the kept list and the calendar's list in one step, and no answer
-     asked for before that brings it back, in any tab. What was kept since an answer was asked for,
+     asked for before that brings it back, in any tab, or is given to anybody: the vault is asked again whether the page is there now. What was kept since an answer was asked for,
      by any tab, is not replaced by an older text or list, and a page made since is not taken away by that list. A text that can't be
      kept (over 4 MB, or no room) leaves its revision in its place: the page is then not there offline, and an older text does not come back.
      Every save of a page's text, tags or properties (typing, a waiting save, an answered question, an older version put back; a page moved or trashed along with another only if it is kept already) goes through `saved` in `offline.ts`:
@@ -48,14 +48,15 @@ properties, and making, moving or trashing a page.
   3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer. A refusal's status
      counts as soon as it is there, whether its words come or not; a server error (5xx) that breaks off is no answer. Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
      minute is given up, and the next tab asks. In that minute it is asked for a second time after 10 seconds (at once if the answer broke off or was a 5xx; not at all once 15 seconds have gone by, as on a phone that slept), for a hub takes a token just used once more within half a
-     minute. The first may still answer: its key is held twelve seconds at most for the second one, whose key counts. The one not needed is broken off. An answer that comes after the turn writes nothing. Whoever sends the waiting saves gives up on each request the same way, and on any one
+     minute. The first may still answer, and may even get to the hub last: the key it gives last is the only good one. So after two questions a key is written only when the
+     hub has said it is the newest: it was made later than the other one (`iat`; the first one's key waits up to twelve seconds for that), or the hub gave it for the one in doubt, asked with next (by the same rules, in the same minute). Until then the one in doubt is written down as something to ask with, not as a key. The question not needed is broken off. An answer that comes after the turn writes nothing. One waiting save that gets no answer, or breaks off, holds up none of the others. Whoever sends them gives up on each request the same way, and on any one
      text after a quarter of an hour.
   4. Who wrote a version is decided by the account id the vault stamped. "You" is my account and a sign-in this device remembers. A name an app
      chose for itself always reads "… (app)" (an agent's key: "… (agent)"), also when that name is Prism; for another account it reads "… (app), for someone else".
 
   | Where page text, or a list of pages, is held | Whose it is, and when it goes |
   |---|---|
-  | Kept pages and the kept list: IndexedDB `prism-read-cache`, and its writes that wait for an idle moment (`readCache.ts`) | key = hub, vault, account, access; written and read back only in the generation it was asked in, which stands with each; emptied by every clear |
+  | Kept pages and the kept list: IndexedDB `prism-read-cache`, and its writes that wait for an idle moment, unless another tab stored a newer text or list since (`readCache.ts`) | key = hub, vault, account, access, as one encoded list, so that no two places read alike; written and read back only in the generation it was asked in, which stands with each; emptied by every clear |
   | The pages this tab read last (`seen` in `DirectVaultClient.ts`, memory) | the same key, and the generation: after a clear its text is never used again |
   | What the screens hold: lists, pages, open editors, tabs, pictures (memory) | the tab belongs to the account, vault and access it started with (`belongs` in `hub.ts`): once that changes it reads and changes nothing more, shows no other's words, says so, and offers Reload |
   | A copy being made (`plans` in `pages.ts`, memory) | one press of Duplicate, in that same tab |

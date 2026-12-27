@@ -37,10 +37,13 @@ export async function readOr<T>(path: string, ask: () => Promise<T>): Promise<{ 
   } finally { if (scope() !== at) await cacheDeleteScope(at); }
 }
 
-/** One question to the vault about one page. A refusal takes what this device keeps of it along, whoever asked and why. */
+/** The vault took the change, but the page was refused meanwhile, so what it answered is not given out. To whoever only wants the page: no clear answer. */
+export class Unseen extends VaultRequestError { constructor() { super(LATE, "The change was made. The page could not be read after it."); } }
+/** One question to the vault about one page. A refusal takes what this device keeps of it along, whoever asked and why. An answer
+ *  asked for before the page was refused is given to nobody: the vault is asked again whether, and how, the page is there now. */
 export async function about<T>(id: string, method: "GET" | "POST" | "PATCH" | "DELETE", query = "", body?: unknown): Promise<T> {
-  const at = scope();
-  try { return await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
+  const at = scope(), mark = cacheMark(); let answer: T;
+  try { answer = await vault<T>(method, `/records/${encodeURIComponent(id)}${query}`, body); }
   catch (e) {
     // To a POST, "not there" may mean what it names (a version, a file): the page itself is asked.
     if (method === "POST") { if (e instanceof VaultRequestError && GONE.includes(e.status)) await about(id, "GET", "?include_body=false").catch(() => undefined); throw e; }
@@ -48,6 +51,9 @@ export async function about<T>(id: string, method: "GET" | "POST" | "PATCH" | "D
     if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
     throw e;
   }
+  if (method === "DELETE" || query === "/attachments" || !refusedSince(at, id, mark)) return answer; // (of a file only its row comes back)
+  if (method === "GET") { const held = hold(), now = await about<T>(id, "GET", query); if (!query) void keepPage(held, toNote(now as Rec)); return now; } // the caller's own mark is from before the refusal
+  await about(id, "GET", "?include_body=false").catch(() => { throw new Unseen(); }); return answer; // a change is not made twice
 }
 export const readPage = async (id: string) => toNote(await about<Rec>(id, "GET"));
 

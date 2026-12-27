@@ -1,6 +1,6 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
-import { cacheMark } from "../offline/readCache";
+import { cacheMark, refusedSince } from "../offline/readCache";
 import { moved, scope, stay, vault, whose } from "./hub";
 import { about, current, forgetPage, hold, type Hold, onlyThese, pageKey, readOr, readPage, saved, standing } from "./offline";
 import { pagesOver } from "./pages";
@@ -50,8 +50,8 @@ async function linksOf(id: string, direction: "out" | "in"): Promise<VaultLink[]
   return out;
 }
 async function graph(): Promise<VaultGraph> {
-  const g = await vault<VaultGraph>("GET", `/records${query({ format: "graph", include_links: true, limit: PAGE })}`);
-  return { nodes: g.nodes, edges: g.edges };
+  const at = scope(), mark = cacheMark(), g = await vault<VaultGraph>("GET", `/records${query({ format: "graph", include_links: true, limit: PAGE })}`), stands = (id: string) => !refusedSince(at, id, mark);
+  return { nodes: g.nodes.filter((n) => stands(n.id)), edges: g.edges.filter((e) => stands(e.source) && stands(e.target)) };
 }
 async function tree(): Promise<NoteTreeEntry[]> {
   const rows: NoteTreeEntry[] = [];
@@ -107,7 +107,7 @@ const records: VaultClient = {
   hasPendingWrites: async () => own().waiting.length + own().reviews.length > 0,
   hasPendingWritesFor: async (id) => [...own().waiting, ...own().reviews].some((w) => w.note.id === id),
   deleteNote: async (id) => { const who = scope(); await about(id, "DELETE"); await forgetPage(who, id); },
-  search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
+  search: async (text, tags, limit) => (await current(() => standing(() => byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)))).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
   getTags: async () => (await Promise.all(["/tags", "/types"].map((p) => vault<Array<{ name: string; count: number }>>("GET", p)))).flat().map((t) => ({ tag: t.name, count: t.count })),
   addTags: async (id, tags) => { await patch(id, { tags: { add: tags }, force: true }); },

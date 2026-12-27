@@ -23,15 +23,13 @@ export function remember(s: Session): void {
 /** The hub as a person reads it: its name, without the scheme. */
 export const hubName = (hub: string) => { try { return new URL(hub).host; } catch { return hub; } };
 
-interface Claims { sub: string; scope?: string; permissions?: Record<string, unknown> }
+interface Claims { sub: string; iat?: number; scope?: string; permissions?: Record<string, unknown> }
 const claimsOf = (access: string) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(access.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))) as Claims;
-/** What marks a scope as held to less than the whole vault: `~["read"]`, encoded. */
-export const NARROWER = "~%5B";
-let known = { of: "", grant: "" };
-/** What this key opens, when that is less than reading and writing the whole vault: only some types, or no writing. */
-function grantOf(s: Session): string {
+let known: { of: string; less: unknown[] } = { of: "", less: [] };
+/** What this key opens, when that is less than reading and writing the whole vault: only some types, or no writing. Empty: all of it. */
+function lessOf(s: Session): unknown[] {
   const of = `${s.vault} ${s.access}`;
-  if (known.of === of) return known.grant;
+  if (known.of === of) return known.less;
   let less: unknown[] = ["?"]; // a key that can't be read is never taken for a whole one
   try {
     const { scope: may = "", permissions } = claimsOf(s.access), verbs = may.split(" ").filter((v) => v.startsWith(`vault:${s.vault}:`)).map((v) => v.slice(v.lastIndexOf(":") + 1)).sort();
@@ -39,14 +37,18 @@ function grantOf(s: Session): string {
     less = held.length || !verbs.some((v) => v === "write" || v === "admin") ? [...verbs, ...held] : [];
     if (!verbs.length) less = ["?", ...held];
   } catch { /* stays "?" */ }
-  known = { of, grant: less.length ? `~${encodeURIComponent(JSON.stringify(less))}` : "" };
-  return known.grant;
+  known = { of, less };
+  return less;
 }
 /** Who, where and with what access, as one string: drafts and caches of two people never mix, and what was
- *  read with wider access is not there for the same person with less. */
-export const scope = () => { const s = session(); return s ? `direct:${s.hub}:${s.vault}:${s.user}${grantOf(s)}` : ""; };
+ *  read with wider access is not there for the same person with less. A list, encoded, never the parts in a row: a hub
+ *  chooses its people's ids, and two places must not read alike. */
+const SCOPE = "direct:", asScope = (parts: unknown[]) => SCOPE + encodeURIComponent(JSON.stringify(parts));
+export const scope = () => { const s = session(); if (!s) return ""; const less = lessOf(s); return asScope([s.hub, s.vault, s.user, ...(less.length ? [less] : [])]); };
+/** Hub, vault, person, and what their access is held to. Null: not a scope of ours. */
+const partsOfScope = (of: string): [string, string, string, unknown[]?] | null => { try { const all: unknown = of.startsWith(SCOPE) ? JSON.parse(decodeURIComponent(of.slice(SCOPE.length))) : null; return Array.isArray(all) && all.length >= 3 ? all as [string, string, string] : null; } catch { return null; } };
 /** The person at a vault, whatever their access. */
-export const personOf = (of: string) => { const i = of.lastIndexOf(NARROWER); return i < 0 ? of : of.slice(0, i); };
+export const personOf = (of: string) => { const p = partsOfScope(of); return p ? asScope(p.slice(0, 3)) : of; };
 /** A tab belongs to whom it started with: all it holds in memory (lists, pages, pictures) is theirs. Once another tab connects as
  *  somebody else or to another vault, or the access changes, it reads and changes nothing more until it is loaded again. */
 let own: string | undefined;
@@ -56,9 +58,9 @@ export const moved = () => !!own && !!scope() && scope() !== own;
 export const whose = () => own ?? scope();
 export function stay(): void { if (moved()) throw new TypeError("This tab began with another sign-in. Reload it."); } // like no network: what is on screen stays
 /** May this key read every page of the vault (writing or not)? A key held to some types may not. */
-export const readsAll = () => { const s = session(), less = s ? grantOf(s) : ""; return !!s && (!less || (JSON.parse(decodeURIComponent(less.slice(1))) as unknown[]).every((v) => v === "read" || v === "write" || v === "admin")); };
+export const readsAll = () => { const s = session(); return !!s && lessOf(s).every((v) => v === "read" || v === "write" || v === "admin"); };
 /** A scope as a person reads it: "garden at hub.example". The vault's name stands in it as written. */
-export const placeOf = (of: string) => { const m = /^direct:(https?:\/\/(?:\[[^\]]+\]|[^/:]+)(?::\d+)?):(.+):[^:]*$/.exec(of); return m ? `${m[2]!} at ${hubName(m[1]!)}` : "another vault"; };
+export const placeOf = (of: string) => { const p = partsOfScope(of); return p ? `${p[1]} at ${hubName(p[0])}` : "another vault"; };
 export const vaultUrl = () => { const s = session(); if (!s) throw new VaultRequestError(401, "Signed out."); return `${s.hub}/vault/${encodeURIComponent(s.vault)}`; };
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -137,27 +139,41 @@ async function take(who: Pick<Session, "hub" | "vault" | "clientId"> & { user?: 
   return next;
 }
 
+const wait = (ms: number) => new Promise<null>((go) => setTimeout(go, ms, null));
+const isKey = (h: Heard | null) => !!h?.said?.access_token, settles = (h: Heard | null): h is Heard => isKey(h) || OVER.includes(h?.said?.error ?? "");
+/** When the hub made this key, in its own whole seconds. */
+const madeAt = (h: Heard) => { try { return claimsOf(h.said!.access_token!).iat ?? 0; } catch { return 0; } };
 /** Renewed inside one turn of the lock, a minute at most. A refresh token works once, but a hub takes the one just used again
- *  within half a minute (and only that once): lost, or silent for ten seconds, it is asked a second time. The first may still answer.
- *  With two answers the second counts: giving it, the hub ended the first one's token. So the first is held longer than the second was asked after it. Whichever is not needed is broken off, for
- *  the same token reaching the hub later would end the access. */
-const renew = (s: Session): Promise<Session> => inTime(async (signal) => {
-  const grant = { grant_type: "refresh_token", refresh_token: s.refresh }, begun = Date.now(), wait = (ms: number) => new Promise<null>((go) => setTimeout(go, ms, null));
-  const ask = () => { const off = new AbortController(); signal.addEventListener("abort", () => off.abort()); const all = hear(s, grant, off.signal); return { off, all, some: all.catch(() => null) }; }; // (AbortSignal.any: Safari only since 17.4)
-  const key = (h: Heard | null) => !!h?.said?.access_token, settles = (h: Heard | null): h is Heard => key(h) || OVER.includes(h?.said?.error ?? "");
-  const when = (q: Promise<Heard | null>) => new Promise<Heard>((go) => void q.then((h) => { if (settles(h)) go(h); }));
+ *  within half a minute (and only that once): lost, or silent for ten seconds, it is asked a second time. Giving the second key it
+ *  ends the first, and which of the two questions got to the hub last nobody here can see. So after two questions a key is
+ *  written only if the hub itself said it is the newest: made later than the other, or given for the one in doubt, asked with once more. */
+const renew = (s: Session): Promise<Session> => inTime((signal) => renewed(s, signal, Date.now()), undefined, NO_KEY);
+async function renewed(s: Session, signal: AbortSignal, turn: number): Promise<Session> {
+  const grant = { grant_type: "refresh_token", refresh_token: s.refresh }, begun = Date.now();
+  const ask = () => { const off = new AbortController(); if (signal.aborted) off.abort(); else signal.addEventListener("abort", () => off.abort()); const all = hear(s, grant, off.signal); return { off, all, some: all.catch(() => null) }; }; // (AbortSignal.any: Safari only since 17.4)
+  const word = (q: Promise<Heard | null>) => new Promise<Heard>((go) => void q.then((h) => { if (settles(h)) go(h); })), sofar = (q: Promise<Heard | null>) => Promise.race([q, wait(0)]);
   const first = ask(), one = await Promise.race([first.some, wait(10_000)]);
-  // A key or a refusal: that is it. (A 5xx or an answer with no key: the hub may have used the token all the same.)
-  if (one && (key(one) || (!one.ok && one.status < 500))) return take(s, grant, signal, one);
+  // One question, and a key or a refusal: that is it. (A 5xx or an answer with no key: the hub may have used the token all the same.)
+  if (one && (isKey(one) || (!one.ok && one.status < 500))) return take(s, grant, signal, one);
   // Not asked again: a token this device no longer holds, or too late for the hub (a phone that slept): that would end the access.
   if (session()?.refresh !== s.refresh || Date.now() - begun > 15_000) return take(s, grant, signal, await first.all);
-  const second = ask(), both = Promise.all([first.some, second.some]);
-  const two = await Promise.race([when(second.some), when(first.some).then(() => wait(Math.min(12_000, 55_000 - (Date.now() - begun)))), both.then(([, b]) => b)]);
-  if (settles(two)) { first.off.abort(); return take(s, grant, signal, two); }
-  const late = await Promise.race([first.some, wait(0)]);
-  if (settles(late)) { second.off.abort(); return take(s, grant, signal, late); }
-  return take(s, grant, signal, await second.all);
-}, undefined, NO_KEY);
+  const second = ask(), twice = Date.now(), both = Promise.all([first.some, second.some]);
+  const soonest = await Promise.race([word(first.some), word(second.some), both.then(() => null)]);
+  const [a, b] = [await sofar(first.some), await sofar(second.some)], got = isKey(b) ? b! : a!;
+  if (!isKey(got)) return take(s, grant, signal, soonest ?? (await second.all));
+  if (signal.aborted || session()?.refresh !== s.refresh || !got.said!.refresh_token) return take(s, grant, signal, got);
+  // Written down at once, for the app may be closed now and the old token is used up. Not as a key (`expires`): as what the hub is asked with next, here or in the next turn.
+  const doubted: Session = { ...s, refresh: got.said!.refresh_token, expires: 0 }, next = { ...grant, refresh_token: doubted.refresh };
+  localStorage.setItem(SESSION, JSON.stringify(doubted));
+  // The first one's key, or a late one: the other question is probably only as slow, and with its key the two are compared.
+  if (got === a || Date.now() - twice > 20_000) await Promise.race([both, wait(Math.min(12_000, 46_000 - (Date.now() - turn)))]);
+  const other = await sofar(got === a ? second.some : first.some);
+  if (other && isKey(other) && madeAt(other) !== madeAt(got)) return take(doubted, next, signal, madeAt(other) > madeAt(got) ? other : got);
+  first.off.abort(); second.off.abort(); // getting there after this, the old token would end the access
+  await wait(2_000); // what is on the wire already arrives before the next question
+  if (signal.aborted || session()?.refresh !== doubted.refresh) return take(doubted, next, signal, got);
+  return renewed(doubted, signal, turn); // by the same rules: its answer may be lost too
+}
 /** A key good for the next half minute. One tab renews at a time. Nobody holds the lock, or waits for it, longer than a minute, and what comes after that is not written. */
 export async function key(refused?: string): Promise<string> {
   const now = session();

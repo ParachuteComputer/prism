@@ -223,7 +223,7 @@ function result<T>(r: IDBRequest<T>): Promise<T> {
 // used to do that in the same tick as the response. Now the write waits for idle time, and a later
 // response for the same key replaces a write that has not run yet (a burst of refetches of one list
 // = one write). `cacheGet` answers from a waiting write, so nothing is ever missing.
-const waiting = new Map<string, { body: string; contentType: string; stored: number; mark: CacheMark; revision?: RevisionOf }>();
+const waiting = new Map<string, { body: string; contentType: string; stored: number; mark: CacheMark; revision?: RevisionOf; /** Its turn came: gone from here because it was stored, not because it was removed. */ written?: boolean }>();
 let putScheduled = false;
 const idle = (fn: () => void) => {
   const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
@@ -244,7 +244,7 @@ async function drainPuts(): Promise<void> {
   const next = waiting.entries().next();
   if (next.done) return;
   const [key, w] = next.value;
-  waiting.delete(key);
+  waiting.delete(key); w.written = true;
   await cachePut(key, w.body, w.contentType, w.mark, w.revision, w.stored);
   if (waiting.size && !putScheduled) {
     putScheduled = true;
@@ -255,20 +255,22 @@ async function drainPuts(): Promise<void> {
 export async function flushPendingCacheWrites(): Promise<void> {
   while (waiting.size) {
     const [key, w] = waiting.entries().next().value!;
-    waiting.delete(key);
+    waiting.delete(key); w.written = true;
     await cachePut(key, w.body, w.contentType, w.mark, w.revision, w.stored);
   }
 }
 
 export async function cacheGet(key: string): Promise<{ body: string; contentType: string; stored?: number } | null> {
-  const w = waiting.get(key), now = w ? allowed(key, w.body, w.mark) : null;
-  if (w && now !== null) return { body: now, contentType: w.contentType, stored: w.stored };
+  // A write still waiting is the answer, unless another tab has stored a newer one since that was asked for.
+  const w = waiting.get(key), inHand = () => { const now = w ? allowed(key, w.body, w.mark) : null; return now === null ? null : { body: now, contentType: w!.contentType, stored: w!.stored }; };
+  const mine = inHand();
+  if (mine && !w!.revision && !isTreeKey(key)) return mine;
   try {
-    return (await soon(withDb(async (db) => {
+    const there = await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
-      const row = await result<BodyRow | undefined>(t.objectStore("bodies").get(key));
+      const row = await result<BodyRow | undefined>(t.objectStore("bodies").get(key)), idx = await result<IndexRow | undefined>(t.objectStore("index").get(key));
+      if (mine && !newerThere(key, w!, idx, row)) return "mine";
       if (!row) return null;
-      const idx = await result<IndexRow | undefined>(t.objectStore("index").get(key));
       if (!idx || !current(idx) || Date.now() - (idx.stored ?? idx.at) > maxAge(key)) {
         // Cleared, or too old to trust offline: it is re-validated on reconnect or gone.
         t.objectStore("bodies").delete(key);
@@ -277,10 +279,17 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
       }
       t.objectStore("index").put({ ...idx, at: Date.now() }); // LRU touch
       return { body: row.body, contentType: row.contentType, stored: idx.stored ?? idx.at };
-    }), 15_000)) ?? null;
-  } catch {
-    return null;
-  }
+    }), mine ? 2_000 : 15_000);
+    if (there !== "mine" && !(mine && there === undefined)) return there || null;
+  } catch { /* what is in hand, if anything */ }
+  return !w ? null : waiting.get(key) === w || w.written ? inHand() : cacheGet(key); // removed, or replaced, while the storage was looked at
+}
+/** Does what is stored stand over this answer? A list asked for later; a text (or the mark of one that could not be kept) of a newer revision, stored since the answer was asked for. */
+function newerThere(key: string, w: { body: string; mark: CacheMark; revision?: RevisionOf }, idx: IndexRow | undefined, row: BodyRow | undefined): boolean {
+  if (isTreeKey(key)) return !!idx?.asked && current(idx) && idx.asked > w.mark.at && idx.asked <= Date.now();
+  if (!w.revision || !since(idx, w.mark)) return false;
+  const there = row ? w.revision(row.body) : idx!.rev;
+  return there !== undefined && there > w.revision(w.body);
 }
 
 export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf, arrived = Date.now()): Promise<void> {
@@ -294,11 +303,7 @@ export async function cachePut(key: string, body: string, contentType: string, m
       const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
       const idx = await result<IndexRow | undefined>(index.get(key));
       const asked = isTreeKey(key) ? mark.at : undefined;
-      if (asked && idx?.asked && current(idx) && idx.asked > asked && idx.asked <= Date.now()) return;
-      if (revision && since(idx, mark)) {
-        const row = await result<BodyRow | undefined>(bodies.get(key)), there = row ? revision(row.body) : idx!.rev;
-        if (there !== undefined && there > revision(body)) return;
-      }
+      if (newerThere(key, { body, mark, revision }, idx, revision && since(idx, mark) ? await result<BodyRow | undefined>(bodies.get(key)) : undefined)) return;
       // When the server sent the SAME body again, only its freshness is recorded. For a tree (megabytes,
       // fetched on every start and sidebar change) and, since L-1, for every key: an event-driven
       // refetch of an unchanged list or page used to rewrite the whole body.
@@ -515,7 +520,6 @@ export async function clearLegacyApiCache(): Promise<void> {
 /** Drop everything (sign-out, 401, account switch). */
 export async function clearReadCache(): Promise<void> {
   const noted = newGeneration(); // first, and at once: whatever is on its way belongs to the one before
-  refusedAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
   protectedKeys = new Set();
   try {
