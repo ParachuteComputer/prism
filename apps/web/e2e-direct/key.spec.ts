@@ -68,6 +68,23 @@ for (const [what, late, now, says] of [
   });
 }
 
+test("a renewal the hub never answers is given up after a minute, and another tab gets the key", async ({ page, context }) => {
+  /** Tags are kept nowhere: only the vault's answer will do. */
+  const tags = (p: Page) => p.evaluate(() => (window as never as { prismClient: { getTags(): Promise<unknown> } }).prismClient.getTags().then(() => 200, (e: { status?: number }) => e.status));
+  let asked = 0; const other = await context.newPage();
+  await connected(page, site, () => { asked++; return new Promise<Answer>(() => undefined); });
+  await connected(other, site, async () => RENEWED);
+  await context.clock.install(); for (const p of [page, other]) await p.reload(); // both under the test's clock
+  await page.getByRole("button", { name: "Account menu" }).waitFor(); await other.getByRole("button", { name: "Account menu" }).waitFor();
+  await put(page, held()); const first = tags(page); await expect.poll(() => asked).toBe(1);
+  const second = tags(other); await expect.poll(() => other.evaluate(async () => (await navigator.locks.query()).pending?.filter((l) => l.name === "prism-direct:key").length ?? 0)).toBeGreaterThan(0); // it waits its turn
+  await context.clock.fastForward(61_000);
+  expect(await first).toBe(504); await second;
+  const said: unknown[] = []; void tags(other).then((s) => said.push(s));
+  await expect.poll(() => said, { timeout: 15_000 }).toEqual([200]);
+  expect((await stored(other))!.refresh).toBe("r1b");
+});
+
 test("somebody else's key never goes to this hub's live socket", async ({ page }) => {
   let answer!: (a: Answer) => void, asked = false;
   const waiting = new Promise<Answer>((r) => { answer = r; }), sent: string[] = [];

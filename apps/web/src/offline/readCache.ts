@@ -97,6 +97,8 @@ interface IndexRow {
   stored?: number;
   /** When a stored tree was asked for: one asked for earlier does not replace it. */
   asked?: number;
+  /** No body: a text of this revision could not be kept. An answer from before it, with an older one, is not kept either. */
+  rev?: string;
   /** Fingerprint of the stored body (trees only): an unchanged tree is not written again. */
   print?: string;
 }
@@ -275,7 +277,7 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
 }
 
 export async function cachePut(key: string, body: string, contentType: string, mark: CacheMark = cacheMark(), revision?: RevisionOf, arrived = Date.now()): Promise<void> {
-  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return dropOlder(key, body, revision);
+  if (body.length > (isTreeKey(key) ? TREE_MAX_BODY : isListKey(key) ? LIST_MAX_BODY : MAX_BODY)) return dropOlder(key, body, mark, arrived, revision);
   const older = revision && waiting.get(key);
   if (older && revision!(older.body) < revision!(body)) waiting.delete(key);
   try {
@@ -286,9 +288,9 @@ export async function cachePut(key: string, body: string, contentType: string, m
       const idx = await result<IndexRow | undefined>(index.get(key));
       const asked = isTreeKey(key) ? mark.at : undefined;
       if (asked && idx?.asked && idx.asked > asked && idx.asked <= Date.now()) return;
-      if (revision && idx && (idx.stored ?? idx.at) > mark.at && (idx.stored ?? idx.at) <= Date.now()) {
-        const row = await result<BodyRow | undefined>(bodies.get(key));
-        if (row && revision(row.body) > revision(body)) return;
+      if (revision && since(idx, mark)) {
+        const row = await result<BodyRow | undefined>(bodies.get(key)), there = row ? revision(row.body) : idx!.rev;
+        if (there !== undefined && there > revision(body)) return;
       }
       // When the server sent the SAME body again, only its freshness is recorded. For a tree (megabytes,
       // fetched on every start and sidebar change) and, since L-1, for every key: an event-driven
@@ -316,19 +318,24 @@ export async function cachePut(key: string, body: string, contentType: string, m
     });
   } catch {
     /* cache is best-effort */
-    await dropOlder(key, body, revision);
+    await dropOlder(key, body, mark, arrived, revision);
   }
 }
-/** This text of a page can't be kept: then an older one is not kept as if it were the page either. */
-async function dropOlder(key: string, body: string, revision?: RevisionOf): Promise<void> {
+/** Was this stored after the mark? (A time in the future is a clock put back since: it says nothing.) */
+const since = (idx: IndexRow | undefined, mark: CacheMark): boolean => { const stored = idx ? idx.stored ?? idx.at : 0; return stored > mark.at && stored <= Date.now(); };
+/** This text of a page can't be kept: then an older one is not kept as if it were the page either, now or when it lands later. Its revision stands there instead. */
+async function dropOlder(key: string, body: string, mark: CacheMark, stored: number, revision?: RevisionOf): Promise<void> {
   if (!revision) return;
   const w = waiting.get(key), at = revision(body);
   if (w && revision(w.body) < at) waiting.delete(key);
   try {
     return await withDb(async (db) => {
-      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies");
-      const row = await result<BodyRow | undefined>(bodies.get(key));
-      if (row && revision(row.body) < at) { bodies.delete(key); t.objectStore("index").delete(key); }
+      const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
+      const row = await result<BodyRow | undefined>(bodies.get(key)), idx = await result<IndexRow | undefined>(index.get(key));
+      const there = row ? revision(row.body) : idx?.rev;
+      if (there !== undefined && ((row && there === at) || (since(idx, mark) && there > at))) return;
+      if (allowed(key, body, mark) === null) return; // cleared or refused meanwhile: nothing of it stays, not even this
+      bodies.delete(key); index.put({ key, size: 0, at: Date.now(), stored, rev: at } satisfies IndexRow);
       await done(t);
     });
   } catch {

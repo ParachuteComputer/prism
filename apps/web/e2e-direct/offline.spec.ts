@@ -351,6 +351,20 @@ test("a save the vault never answers: after a minute the others go out, and it i
   await ana.context.close();
 });
 
+test("a device whose storage never answers holds up one waiting save, not the others for good", async ({ browser }) => {
+  const gone = await api.make("Hang/Storage", "Gone.\n"), next = await api.make("Hang/After", "After.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await ana.page.goto(`${site.origin}/theme-boot.js`);
+  await waits(ana, gone, "Gone. More.\n", "k1", ""); await waits(ana, next, "After. More.\n", "k2", "");
+  let refused = 0;
+  await ana.context.route(`**/api/records/${gone.id}**`, (r) => { if (r.request().method() === "PATCH") refused++; return r.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: {} }); });
+  await ana.context.addInitScript(() => { IDBFactory.prototype.open = () => new EventTarget() as IDBOpenDBRequest; }); // as some phones do after a while in the background
+  await ana.context.clock.install(); await ana.reopen(); await until("refused", () => refused > 0); await sleep(1000);
+  expect((await api.stored(next.id)).body).toBe("After.\n");
+  await ana.page.clock.fastForward(16 * 60_000);
+  await until("the next one sent", async () => (await api.stored(next.id)).body === "After. More.\n");
+  await ana.context.close();
+});
+
 for (const [how, status] of [["read afresh", 403], ["read afresh", 404], ["saved", 404], ["asked for its history", 403], ["asked for an old version", 403]] as const) {
   test(`a page the vault refuses (${status}) when it is ${how} is not kept for reading either`, async ({ browser }) => {
     const rec = await api.make(`Refused/${how} ${status}`, "Whitebeam.\n"), ana = await person(browser, stack, site, stack.people[0]);
@@ -502,6 +516,47 @@ test("an older answer too large to store takes nothing newer away; a page read, 
   await ana.context.close();
 });
 
+test("another tab connects to another vault, or anew: what this tab read before is never shown as the other's", async ({ browser }) => {
+  const rec = await api.make("Late/Vaults", "First vault.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.page.waitForTimeout(1000);
+  const read = (page: Page) => page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content, (e: Error) => `${e.name}`), rec.id);
+  const answers = (text: string, updatedAt: string) => ana.context.route(`**/api/records/${rec.id}`, async (r) => { const a = await r.fetch(); await r.fulfill({ response: a, json: { ...(await a.json() as object), body: text, updatedAt } }); });
+  expect(await read(ana.page)).toBe("First vault.\n"); await written(ana.page);
+  // The same person connects anew, and the vault was put back from a backup meanwhile: an older date, and the vault's word.
+  await answers("Put back.\n", "2020-01-02T00:00:00.000Z");
+  const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await expect(other.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); await connect(other, stack, site, stack.people[0]);
+  expect(await read(other)).toBe("Put back.\n"); await until("kept", async () => (await copies(other, "Put back.")).length === 1);
+  await ana.context.setOffline(true); expect(await read(ana.page)).toBe("Put back.\n"); await ana.context.setOffline(false);
+  // Another vault that holds a page with the same id.
+  await answers("Second vault.\n", "2020-01-01T00:00:00.000Z");
+  await other.evaluate((k) => localStorage.setItem(k, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k)!) as object), user: "somebody-else" })), KEY); await other.reload();
+  await expect(other.getByRole("button", { name: "Account menu" })).toBeVisible(); await expect(ana.page.getByTestId("moved")).toBeVisible();
+  expect(await read(other)).toBe("Second vault.\n"); await until("kept", async () => (await copies(other, "Second vault.")).length === 1);
+  // This tab still shows the first one's pages: it mixes nothing of the second into them, and changes nothing there.
+  let asked = 0; ana.page.on("request", (r) => { if (r.url().includes(rec.id)) asked++; });
+  for (const offline of [false, true]) { await ana.context.setOffline(offline); expect(await read(ana.page)).toBe("TypeError"); }
+  await ana.context.setOffline(false);
+  expect(await ana.page.evaluate((id) => (window as never as { prismClient: { deleteNote(id: string): Promise<unknown> } }).prismClient.deleteNote(id).then(() => "deleted", (e: Error) => e.name), rec.id)).toBe("TypeError");
+  expect(asked).toBe(0); expect((await copies(other, "Second vault."))).toHaveLength(1);
+  await ana.context.close();
+});
+
+test("a save too large to keep leaves its revision: an answer from before it is not kept in its place", async ({ browser }) => {
+  const rec = await api.make("Late/Huge", "Old.\n"), ana = await person(browser, stack, site, stack.people[0]); await written(ana.page);
+  await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id, { fresh: true }), rec.id); // read, not kept
+  const { land, came } = await onTheWay(ana, rec.id);
+  await ana.context.route(`**/api/records/${rec.id}`, async (r) => { if (r.request().method() !== "PATCH") return r.fallback(); const a = await r.fetch(); await r.fulfill({ response: a, json: { ...(await a.json() as object), body: "x".repeat(4.3e6) } }); });
+  await ana.page.evaluate(([id, rev]) => (window as never as Writing).prismClient.updateNote(id!, { content: "New.\n", baseContent: "Old.\n", ifUpdatedAt: rev }), [rec.id, (await api.stored(rec.id)).updatedAt]);
+  await written(ana.page); land(); await came; await written(ana.page);
+  const pages = async () => (await copies(ana.page)).filter((k) => k.endsWith(`/notes/${rec.id}`));
+  expect(await pages()).toEqual([]);
+  // Asked for after the save, the page is kept again.
+  await ana.context.unroute("**/api/records**"); await ana.context.unroute(`**/api/records/${rec.id}`);
+  await ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id), rec.id); await until("kept again", async () => (await pages()).length === 1);
+  // And once signed out, not even the revision is left.
+  await signOut(ana.page); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); expect(await onDevice(ana.page)).not.toContain(rec.id);
+  await ana.context.close();
+});
+
 test("a list asked for before I made a page does not take that page away, nor stand over a later list", async ({ browser }) => {
   const rec = await api.make("Late/First", "First.\n"), ana = await person(browser, stack, site, stack.people[0]); await until("the list is kept", async () => (await copies(ana.page, rec.id)).length > 0);
   let land!: () => void, held = 0; const landing = new Promise<void>((r) => { land = r; });
@@ -608,7 +663,7 @@ test("access that ends takes the kept pages with it, not the words", async ({ br
   await ana.context.close();
 });
 
-test("history says who: You, an agent by its name, Someone else, Another app; never an id", async ({ browser }) => {
+test("history says who: You, an app by its name, whether it was for somebody else, Another app; never an id", async ({ browser }) => {
   const rec = await api.make("Who/Wrote", "Start.\n"), ana = await person(browser, stack, site, stack.people[0]), ben = await person(browser, stack, site, stack.people[1]);
   const token = await namedApp(ana, stack, site, "Garden helper");
   const saved = async (text: string) => until(text, async () => (await api.stored(rec.id)).body.includes(text));
@@ -624,7 +679,7 @@ test("history says who: You, an agent by its name, Someone else, Another app; ne
   const panel = ana.page.locator(".prism-context-history"), rows = panel.locator(".prism-context-history-row");
   await expect(rows).toHaveCount(5);
   const said = await rows.allInnerTexts();
-  for (const [i, who] of ["Garden helper (app)", "Another app", "Someone else", "You"].entries()) expect(said[i], `row ${i}`).toContain(`${who} · `);
+  for (const [i, who] of ["Garden helper (app)", "Another app", "Prism (app), for someone else", "You"].entries()) expect(said[i], `row ${i}`).toContain(`${who} · `);
   expect(said[4]).not.toMatch(/You|Someone|Another/); // who made the page is not in its history
   expect(await panel.innerText()).not.toMatch(/key:|[0-9a-f]{8}-|garden-agent/);
   await ana.context.close(); await ben.context.close();
@@ -638,11 +693,15 @@ test("history: an app that calls itself Prism is not taken for me; what I wrote 
   await signOut(ana.page); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible(); await connect(ana.page, stack, site, stack.people[0]); // a new key, the same person here
   const now = await api.stored(rec.id);
   expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ body: "Start. ana posing\n", if_updated_at: now.updatedAt }) })).status).toBe(200);
+  // One that works for somebody else is no person either, whatever it calls itself.
+  const ben = await person(browser, stack, site, stack.people[1]);
+  for (const name of ["Prism", "You"]) expect((await fetch(`${stack.vaultOrigin}/vault/garden/api/records/${rec.id}`, { method: "PATCH", headers: { authorization: `Bearer ${await namedApp(ben, stack, site, name)}`, "content-type": "application/json" }, body: JSON.stringify({ body: `Start. ana posing ${name}\n`, if_updated_at: (await api.stored(rec.id)).updatedAt }) })).status).toBe(200);
   await ana.open(rec.id);
   await ana.page.getByRole("button", { name: "Page actions", exact: true }).click(); await ana.page.getByRole("menuitem", { name: /version history/i }).click();
-  const rows = ana.page.locator(".prism-context-history .prism-context-history-row"); await expect(rows).toHaveCount(3);
-  const said = await rows.allInnerTexts(); expect(said[0]).toContain("Prism (app) · "); expect(said[1]).toContain("You · ");
-  await ana.context.close();
+  const rows = ana.page.locator(".prism-context-history .prism-context-history-row"); await expect(rows).toHaveCount(5);
+  const said = await rows.allInnerTexts();
+  for (const [i, who] of ["You (app), for someone else", "Prism (app), for someone else", "Prism (app)", "You"].entries()) expect(said[i], `row ${i}`).toContain(`${who} · `);
+  await ana.context.close(); await ben.context.close();
 });
 
 test("history: an app that calls itself You, or hides that it does, is never taken for me", async ({ browser }) => {

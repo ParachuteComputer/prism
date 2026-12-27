@@ -1,6 +1,7 @@
 /** Prism's data seam over Parachute's own HTTP API (`/api/records`, 0.9.1+), as the signed-in person. */
 import { LIST_DEFAULT_LIMIT, VaultRequestError, type Note, type NoteTreeEntry, type VaultClient, type VaultGraph, type VaultLink } from "@prism/core/shell";
-import { scope, vault } from "./hub";
+import { cacheMark } from "../offline/readCache";
+import { moved, scope, stay, vault } from "./hub";
 import { about, current, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
@@ -8,11 +9,18 @@ import { kept, park, save, unsent } from "./saves";
 
 const PAGE = 1000; // the most one list call returns
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
-/** What each page looked like when last read: the base for editors that don't name their own. */
-const seen = new Map<string, Note>(), seenAt = new Map<string, number>();
-const see = (note: Note, asked: number): Note => { const last = seen.get(note.id); if (last && seenAt.get(note.id)! > asked && last.updatedAt! > note.updatedAt!) return last; seen.set(note.id, note); seenAt.set(note.id, Date.now()); return note; }; // an answer from before a save may land after it
+/** What each page looked like when last read: the base for editors that don't name their own. Under who read it, where and
+ *  with what access, like the kept pages, and with the cache's generation: once that was cleared, the text counts for nothing. */
+const seen = new Map<string, { note: Note; at: number; generation: string }>();
+const before = (id: string, whose = scope()): Note | undefined => { const last = seen.get(`${whose}|${id}`); return last && (last.generation === cacheMark().generation ? last.note : { ...last.note, content: "" }); };
+function see({ at, mark }: Hold, note: Note, asked = mark.at): Note {
+  const key = `${at}|${note.id}`, now = cacheMark().generation, last = seen.get(key), counts = last?.generation === now;
+  if (counts && last!.at > asked && last!.note.updatedAt! > note.updatedAt!) return last!.note; // an answer from before a save may land after it
+  if (!counts || mark.generation === now) seen.set(key, { note, at: Date.now(), generation: mark.generation });
+  return note;
+}
 /** This device just wrote it. `held`: taken when the write began, not when it ends. */
-const remember = (held: Hold, note: Note) => { see(note, held.mark.at); void keepPage(held, note); return note; };
+const remember = (held: Hold, note: Note) => { see(held, note); void keepPage(held, note); return note; };
 
 async function list(filters: Record<string, string | boolean | undefined>, limit: number, offset = 0): Promise<Rec[]> {
   const rows: Rec[] = [];
@@ -69,20 +77,20 @@ const records: VaultClient = {
   getNote: async (id, options) => {
     const mine = options?.fresh ? null : unsent(id);
     if (mine) return mine;
-    const asked = Date.now();
-    if (options?.fresh) return see(await readPage(id), asked);
-    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(read, kept ? 0 : asked); // a kept copy is no news
+    const held = hold();
+    if (options?.fresh) return see(held, await readPage(id));
+    const { value: read, kept } = await readOr(pageKey(id), () => readPage(id)), value = see(held, read, kept ? 0 : undefined); // a kept copy is no news
     return kept ? { ...value, _offlineCopyAt: kept } as Note : value; // the page says "Offline copy from …"
   },
   createNote: async (p) => remember(hold(), toNote(await vault<Rec>("POST", "/records", { body: p.content, path: p.path, fields: p.metadata, tags: p.tags }))),
   updateNote: async (id, p, options) => {
-    if (options?.expectedScope !== undefined && options.expectedScope !== scope()) throw new VaultRequestError(403, "You are signed in as somebody else now.");
+    if (moved() || (options?.expectedScope !== undefined && options.expectedScope !== scope())) throw new VaultRequestError(403, "You are signed in as somebody else now.");
     const { content, path, metadata } = p;
     let held = hold(), note: Note | undefined;
     if (path !== undefined || metadata !== undefined) note = remember(held, toNote(await patch(id, { path, fields: metadata, ...(p.ifUpdatedAt && content === undefined ? { if_updated_at: p.ifUpdatedAt } : { force: true }) })));
     if (content !== undefined) {
       held = hold();
-      const last = seen.get(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
+      const last = before(id) ?? unsent(id) ?? (await directVaultClient.getNote(id));
       const rev = p.ifUpdatedAt ?? last.updatedAt!;
       // No text to compare with means "both sides changed everything": it asks, it never overwrites.
       note = await save(last, content, { rev, body: p.baseContent ?? (rev === last.updatedAt ? last.content : "") });
@@ -93,7 +101,7 @@ const records: VaultClient = {
   /** `save` has already put a clash on disk; the editor asks only whether its text is safe. Signed out or
    *  somebody else in another tab: the words are kept under the name of the one who typed them. */
   preserveDraft: async (id, content, audience) => {
-    if (audience !== scope()) return park(audience, seen.get(id), id, content);
+    if (audience !== scope()) return park(audience, before(id, audience), id, content);
     if (!kept().reviews.some((r) => r.note.id === id && r.mine === content)) throw new Error("This draft is not on the device.");
   },
   hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
@@ -125,4 +133,7 @@ const records: VaultClient = {
   updateVaultDescription: async (description) => { await vault("PATCH", "/vault", { description }); return directVaultClient.getVaultInfo(); },
 };
 /** What moves, copies or trashes a group of pages works from the vault's own list, never from a kept one. */
-export const directVaultClient: VaultClient = { ...records, ...pagesOver({ ...records, listTree: tree }) };
+const all: VaultClient = { ...records, ...pagesOver({ ...records, listTree: tree }) };
+/** These judge for themselves whose words they are given, or only look at this device. */
+const FREE = ["scope", "updateNote", "preserveDraft", "hasPendingWrites", "hasPendingWritesFor"];
+export const directVaultClient = Object.fromEntries(Object.entries(all).map(([name, does]) => [name, typeof does !== "function" || FREE.includes(name) ? does : async (...a: unknown[]) => { stay(); return (does as (...a: unknown[]) => unknown)(...a); }])) as unknown as VaultClient;

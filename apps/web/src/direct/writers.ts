@@ -1,7 +1,8 @@
 /**
  * Who wrote a version, in words. The vault stamps a write with the person it was for (`actor`) and the key
- * that made it (`via`); `GET /api/writers` names keys, not people. So: my own hand, on this device, is "You", a program is its
- * name with "(app)" behind it ("Another app" when it has none), any other person is "Someone else". A raw id is never shown, and where
+ * that made it (`via`); `GET /api/writers` names keys, not people. So the account id decides: my own hand, on this device, is
+ * "You"; a program is its name with "(app)" behind it ("Another app" when it has none), and "for someone else" when the account
+ * is another one, for it says of itself what it likes, also "Prism". A raw id is never shown, and where
  * the vault says nothing (it doesn't, to a caller held to some types) nothing is claimed.
  */
 import type { PageActivity } from "@prism/core/shell";
@@ -12,8 +13,8 @@ export interface Stamp { actor?: unknown; via?: unknown; via_kind?: unknown }
 interface Named { via: string; name: string | null; kind: string | null }
 export type Names = Map<string, Named>;
 
-/** What this app calls itself at every hub (hub.ts `signIn`): a page saved in Prism, on whatever device. */
-export const APP = "Prism";
+/** An account at a hub. Other stamps are no person's: "operator", or a key's own label for whom it writes (`shop:42`). */
+const ACCOUNT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOBODY: WriterInfo = { kind: "unknown", name: null, self: false };
 
 let last: { at: string; when: number; names: Promise<Names> } | undefined;
@@ -38,10 +39,9 @@ const named = (n: Named | undefined, kind: "agent" | "app") => {
 export function writer(stamp: Stamp | undefined, names: Names): WriterInfo {
   const actor = typeof stamp?.actor === "string" ? stamp.actor : "", via = typeof stamp?.via === "string" ? stamp.via : "";
   if (!actor && !via) return NOBODY;
-  const me = session(), key = names.get(via), client = via.startsWith("key:") ? via.slice(4) : "", mine = !!actor && actor === me?.user;
+  const me = session()?.user, key = names.get(via), mine = !!actor && actor === me, another = !!me && !mine && ACCOUNT.test(actor);
   // By hand, in this app, on this device. No name says so: any app can call itself Prism, or You, at the hub.
-  if (client && (client === me?.clientId || (mine && ownKey(client)))) return { kind: "person", name: mine || !actor ? null : "Someone else", self: mine || !actor };
-  if (key?.name === APP && actor && !mine) return { kind: "person", name: "Someone else", self: false };
-  if (via.startsWith("key:")) { const agent = (key?.kind ?? stamp?.via_kind) === "agent"; return { kind: agent ? "agent" : "person", name: named(key, agent ? "agent" : "app"), self: false }; }
+  if (mine && via.startsWith("key:") && ownKey(via.slice(4))) return { kind: "person", name: null, self: true };
+  if (via.startsWith("key:")) { const agent = (key?.kind ?? stamp?.via_kind) === "agent"; return { kind: agent ? "agent" : "person", name: `${named(key, agent ? "agent" : "app")}${another ? ", for someone else" : ""}`, self: false }; }
   return { kind: "person", name: mine || !actor ? "Another app" : "Someone else", self: false };
 }

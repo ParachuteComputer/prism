@@ -37,13 +37,31 @@ properties, and making, moving or trashing a page.
 
 - **What is kept: the rules** (each has its test in `e2e-direct/offline.spec.ts`).
   1. The read cache has one generation, shared by all tabs and new after every clear (signing out, access that ends, connecting anew, another
-     person). A write carries the generation its question was asked under, and is dropped if that has changed.
+     person). What was read belongs to a generation, an account, a vault and an access; under any other it is not shown and not written.
+     The table below says how each place holds to that.
   2. A page the vault refuses (403, 404, 410) goes from the kept pages, the kept list and the calendar's list in one step, and no answer
      asked for before that brings it back, in any tab. What was kept since an answer was asked for,
-     by any tab, is not replaced by an older text or list, and a page made since is not taken away by that list.
+     by any tab, is not replaced by an older text or list, and a page made since is not taken away by that list. A text that can't be
+     kept (over 4 MB, or no room) leaves its revision in its place: the page is then not there offline, and an older text does not come back.
   3. Every request to the vault goes through one time limit (`inTime` in `hub.ts`): a minute of silence, from the hub or the vault, is no answer.
-     Then what is kept is shown. An answer that keeps coming is waited for.
-  4. "You" comes from this device's own record of its sign-ins, never from a name. A name an app chose for itself always reads "… (app)".
+     Then what is kept is shown. An answer that keeps coming is waited for. No lock outlives that: a key asked for and not given in a
+     minute is given up, and the next tab asks; whoever sends the waiting saves gives up on each request the same way, and on any one
+     text after a quarter of an hour.
+  4. Who wrote a version is decided by the account id the vault stamped. "You" is my account and a sign-in this device remembers. A name an app
+     chose for itself always reads "… (app)", also when that name is Prism; for another account it reads "… (app), for someone else".
+
+  | Where page text, or a list of pages, is held | Whose it is, and when it goes |
+  |---|---|
+  | Kept pages and the kept list: IndexedDB `prism-read-cache`, and its writes that wait for an idle moment (`readCache.ts`) | key = hub, vault, account, access; written and read back only in the generation it was asked in; emptied by every clear |
+  | The pages this tab read last (`seen` in `DirectVaultClient.ts`, memory) | the same key, and the generation: after a clear its text is never used again |
+  | What the screens hold: lists, pages, open editors, tabs, pictures (memory) | the tab belongs to the account, vault and access it started with (`belongs` in `hub.ts`): once that changes it reads and changes nothing more, says so, and offers Reload |
+  | A copy being made (`plans` in `pages.ts`, memory) | one press of Duplicate, in that same tab |
+  | The calendar's list, recent searches, open folders (`localStorage`) | per account and vault; removed by the same clear |
+  | Blocks written as Markdown (`pageMarkdown.ts`, memory) | by their own text: found only by whoever has that very block already |
+  | Names of writers (`writers.ts`, memory, a minute) | per account and vault; names only |
+  | Unsent words and open questions (`prism-direct:saves:…`, `localStorage`) | per account, vault and access; not a cache: they stay until sent or discarded |
+  | The service worker's files | the app's own, nothing of a vault |
+
 - **What is kept, and until when.** Pages are kept under the person *and* their access (`scope()` in `hub.ts`): with less
   access, nothing read with more is shown. Signing out, signing in and access that ends all empty it; a page also goes when
   the vault no longer lists it; nothing is older than 30 days. Unsent words are kept apart, stay
@@ -54,7 +72,7 @@ properties, and making, moving or trashing a page.
   which version ran last, whose files stay for a tab that began with it.
 - **Who wrote it.** History says "You" for what you wrote in Prism on this device, also before you connected again: the
   device remembers the ids its sign-ins got (at most 100; ids, not keys). Any app can call itself Prism at a hub, so from another device your own edits
-  read "Prism (app)", not "You".
+  read "Prism (app)", not "You", and another person's read "Prism (app), for someone else".
 - **A new version** is fetched beside the running one and starts with the next start, when no other tab is open. No page is reloaded by itself.
 - **Hosting:** serve `dist-direct/` at the root of an https origin of its own, with `direct.html` at `/` and at `/direct.html`.
   Serve `direct-sw.js` and `direct.html` without long caching. Keep the last version's `assets/` for a while: a tab left open may still ask for them.

@@ -6,7 +6,7 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { personOf, readsAll, scope, session } from "./hub";
+import { LATE, personOf, readsAll, scope, session } from "./hub";
 import { about, hold, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
@@ -169,6 +169,9 @@ let again: ReturnType<typeof setTimeout> | undefined, waits = 0;
 const later = () => { again ??= setTimeout(() => { again = undefined; void gather(); void flush(); }, Math.min(300_000, 2_000 * 2 ** waits++)); };
 export const REFUSED: Record<number, string> = { 403: "You can’t edit this page any more.", 404: "This page was deleted.", 413: "This page is too big for the vault." };
 
+/** Each request has its own limit. This one is for whatever else may never end (a device's storage that doesn't answer): the
+ *  lock is every tab's. Should the text still arrive, sending it again finds it there. */
+const atMost = <T,>(ms: number, work: Promise<T>): Promise<T> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(new VaultRequestError(LATE, "Not sent in time.")), ms); })]).finally(() => clearTimeout(timer)); };
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
 export function flush(): Promise<void> {
   return navigator.locks.request("prism-direct:flush", async () => {
@@ -179,7 +182,7 @@ export function flush(): Promise<void> {
       if (!next) { if (retry && navigator.onLine) later(); return; }
       const held = hold();
       let done: (Note & { _merged?: boolean }) | null = null;
-      try { done = await deliver(at, next); }
+      try { done = await atMost(15 * 60_000, deliver(at, next)); }
       catch (error) {
         const status = error instanceof VaultRequestError ? error.status : 0;
         if (status === 401) return; // signed out by the hub: signing in again sends it
@@ -196,7 +199,7 @@ export function flush(): Promise<void> {
       // Typed on while this was being sent? What is new was built on the text just delivered. Not
       // delivered (a clash): the base stays, so the longer text clashes too and replaces the question.
       keep(at, (k) => ({ ...k, waiting: k.waiting.flatMap((w) => (w.key !== next.key ? [w] : w.mine === next.mine ? [] : [done ? { ...w, base: { rev: done._merged ? w.base.rev : done.updatedAt!, body: next.mine } } : w])) }));
-      if (done) await keepPage(held, done);
+      if (done) void keepPage(held, done);
       noteChanged(next.note.id);
     }
   });

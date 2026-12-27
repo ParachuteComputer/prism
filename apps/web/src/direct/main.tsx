@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 import { AccountProvider, App, InvalidationSourceProvider, acceptVaultFiles, PlatformProvider, runWithoutPrismServer, VaultClientProvider, initializeSettings, setServerFetch, useAgentChatStore, type InitialTab } from "@prism/core/shell";
 import { directVaultClient } from "./DirectVaultClient";
 import { installExternalImageProxy } from "../native/externalImages";
-import { ask, finishSignIn, hubName, lastPlace, placeOf, remember, scope, session, signIn } from "./hub";
+import { ask, belongs, finishSignIn, hubName, lastPlace, placeOf, remember, scope, session, signIn, stay } from "./hub";
 import { liveSource } from "./live";
 import { startOffline } from "./offline";
 import { flush, gather, parkedHere } from "./saves";
@@ -21,7 +21,7 @@ const SOURCE: string = import.meta.env.VITE_PRISM_SOURCE_URL || "https://github.
 const asked: string[] = [];
 Object.assign(window, { prismServerAsked: asked, prismClient: directVaultClient });
 const answer = async (input: string, init?: RequestInit): Promise<Response> => {
-  if (input.startsWith("/api/storage/") && (init?.method ?? "GET") === "GET") return ask(input.slice(4));
+  if (input.startsWith("/api/storage/") && (init?.method ?? "GET") === "GET") { stay(); return ask(input.slice(4)); }
   if (input === "/api/version") return Response.json({ license: "AGPL-3.0-only", source: SOURCE }); // Settings → Advanced → About
   asked.push(`${init?.method ?? "GET"} ${input.split("?")[0]}`); return new Response('{"error":"no Prism Server"}', { status: 404 });
 };
@@ -60,7 +60,7 @@ async function start() {
   let problem: string | undefined;
   await finishSignIn().catch((e: Error) => { problem = e.message; });
   const me = session();
-  startOffline();
+  startOffline(); belongs();
   if (!me) { root.render(<SignIn problem={problem} />); return; }
   remember(me); // connected with a version that did not yet
   const send = () => { void gather(); void flush(); };
