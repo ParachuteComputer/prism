@@ -17,7 +17,7 @@ export interface Review { key: string; note: Note; mine: string; base: string; t
 interface Kept { waiting: Waiting[]; reviews: Review[] }
 
 const tab = crypto.randomUUID();
-const EMPTY: Kept = { waiting: [], reviews: [] };
+export const EMPTY: Kept = { waiting: [], reviews: [] };
 const SAVES = "prism-direct:saves:";
 const place = () => SAVES + scope();
 let shown: { at: string; raw: string | null; kept: Kept } = { at: "", raw: null, kept: EMPTY };
@@ -37,12 +37,13 @@ const isText = (note: Note) => ["document", "note", "briefing", "project", "task
 export const mergeOf = (r: Review): Merge => (r.merges ? merge3(r.mine, r.base, r.theirs) : { clean: false, parts: [{ mine: r.mine, base: r.base, theirs: r.theirs }] });
 
 /** Send one text. Returns the page as stored; `_merged` when it holds somebody else's edit too. */
-async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boolean }> {
+async function deliver(at: string, w: Waiting, over = () => false): Promise<Note & { _merged?: boolean }> {
   let text = w.mine, rev = w.base.rev;
   // Saved after all (the person typed on until it fitted): an earlier question about it is over.
   const settled = () => { if (kept(at).reviews.some((r) => r.key === w.key)) answered(at, w.key); };
   for (let tries = 0; tries < 5; tries++) {
     if (place() !== at) throw new VaultRequestError(401, "Signed out.");
+    if (over()) throw new VaultRequestError(LATE, "Not sent in time.");
     try {
       const note = toNote(await about<Rec>(w.note.id, "PATCH", "", { body: text, if_updated_at: rev }));
       settled();
@@ -51,6 +52,7 @@ async function deliver(at: string, w: Waiting): Promise<Note & { _merged?: boole
       if (!(error instanceof VaultRequestError) || error.status !== 409) throw error;
     }
     const now = await read(w.note.id);
+    if (over()) throw new VaultRequestError(LATE, "Not sent in time."); // given up, and sent again since: no question about it from here
     if (now.content === text) settled();
     if (now.content === text) return text === w.mine ? now : { ...now, _merged: true }; // it had landed; only the answer was lost
     const merged = now.content === w.base.body ? w.mine : isText(now) ? mergeClean(w.mine, w.base.body, now.content) : null;
@@ -172,7 +174,10 @@ export const REFUSED: Record<number, string> = { 403: "You can’t edit this pag
 
 /** Silence has its own limit (hub.ts). This one is for an answer that keeps coming and never ends: the lock is every tab's.
  *  Should the text still arrive, sending it again finds it there. */
-const atMost = <T,>(ms: number, work: Promise<T>): Promise<T> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<never>((_, no) => { timer = setTimeout(() => no(new VaultRequestError(LATE, "Not sent in time.")), ms); })]).finally(() => clearTimeout(timer)); };
+const atMost = <T,>(ms: number, work: (over: () => boolean) => Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined, given = false;
+  return Promise.race([work(() => given), new Promise<never>((_, no) => { timer = setTimeout(() => { given = true; no(new VaultRequestError(LATE, "Not sent in time.")); }, ms); })]).finally(() => clearTimeout(timer));
+};
 /** Send what waits, oldest first, one tab at a time. Called when the connection is back. */
 export function flush(): Promise<void> {
   return navigator.locks.request("prism-direct:flush", async () => {
@@ -184,7 +189,7 @@ export function flush(): Promise<void> {
       if (!next) { if (retry && navigator.onLine) later(); return; }
       const held = hold();
       let done: (Note & { _merged?: boolean }) | null = null;
-      try { done = await atMost(15 * 60_000, deliver(at, next)); }
+      try { done = await atMost(15 * 60_000, (over) => deliver(at, next, over)); }
       catch (error) {
         const status = error instanceof VaultRequestError ? error.status : 0;
         if (status === 401) return; // signed out by the hub: signing in again sends it

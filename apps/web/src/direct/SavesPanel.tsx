@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Choice } from "@prism/core/merge3";
 import { OPEN_SAVED_CHANGES_EVENT, VaultRequestError, askConfirm, flushAllPendingSaves, reportPendingWrites, showMessage, type AccountClient } from "@prism/core/shell";
-import { personOf, scope, session, signIn, signOut } from "./hub";
+import { moved as movedOn, personOf, scope, session, signIn, signOut } from "./hub";
 import { hideUpdate, onUpdate, update } from "./update";
-import { REFUSED, decide, discardable, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
+import { EMPTY, REFUSED, decide, discardable, dismiss, drop, dropOtherAccess, fromOtherAccess, kept, mergeOf, subscribe, type Review } from "./saves";
 
 const LABEL: Record<Choice, string> = { mine: "Keep mine", theirs: "Keep theirs", both: "Keep both" };
 const name = (r: { note: { path: string | null } }) => r.note.path?.split("/").pop() ?? "Untitled";
@@ -60,6 +60,7 @@ export const connection = (me: Me): AccountClient => ({
   signOut: async () => {
     let gone = false;
     await leave(async () => {
+      if (movedOn()) { gone = true; location.reload(); return; } // not this tab's to end: it opens as whoever is connected now
       const left = kept().waiting.length + kept().reviews.length;
       if (left && !(await askConfirm({ title: "Sign out with unsent changes?", body: `${left === 1 ? "1 change has" : `${left} changes have`} not reached ${me.vault}. ${left === 1 ? "It stays" : "They stay"} on this device, and ${left === 1 ? "goes" : "go"} out when you connect again as yourself.`, confirm: "Sign out" }))) return;
       gone = true;
@@ -72,11 +73,11 @@ export const connection = (me: Me): AccountClient => ({
 /** Shown only when there is something to say: offline, access that ended, what still waits on this
  *  device, and the questions a merge could not answer. */
 export function SavesPanel({ me }: { me: Me }) {
-  const { waiting, reviews } = useSyncExternalStore(subscribe, kept);
   const online = useSyncExternalStore((fn) => { window.addEventListener("online", fn); window.addEventListener("offline", fn); return () => { window.removeEventListener("online", fn); window.removeEventListener("offline", fn); }; }, () => navigator.onLine);
   const ended = useSyncExternalStore(subscribe, () => !!session()?.ended);
   // Another tab signed out, or in as somebody else: this one still shows the first person's pages.
   const now = useSyncExternalStore(subscribe, scope), moved = now !== me.scope;
+  const all = useSyncExternalStore(subscribe, kept), { waiting, reviews } = moved ? EMPTY : all; // the words of whoever is connected now are not this tab's to show or discard
   const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), refused = useSyncExternalStore(subscribe, () => discardable().length), newer = useSyncExternalStore(onUpdate, update);
   const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button>;
   const bar = useRef<HTMLDivElement>(null);

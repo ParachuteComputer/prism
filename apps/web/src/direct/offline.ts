@@ -45,7 +45,7 @@ export async function about<T>(id: string, method: "GET" | "POST" | "PATCH" | "D
     // To a POST, "not there" may mean what it names (a version, a file): the page itself is asked.
     if (method === "POST") { if (e instanceof VaultRequestError && GONE.includes(e.status)) await about(id, "GET", "?include_body=false").catch(() => undefined); throw e; }
     // A save refused with 403 says nothing about reading, and a version that isn't there nothing about its page.
-    if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await Promise.race([forgetPage(at, id), new Promise((r) => setTimeout(r, 5_000))]); // a device whose storage doesn't answer: the refusal is still told
+    if (e instanceof VaultRequestError && (method !== "GET" ? GONE.slice(1) : query.startsWith("/versions/") ? [403] : GONE).includes(e.status)) await forgetPage(at, id);
     throw e;
   }
 }

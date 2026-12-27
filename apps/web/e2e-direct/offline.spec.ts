@@ -566,6 +566,27 @@ test("somebody else connects while I am at work in this tab: a long action stops
   // The editor files its words under what the client says its audience is: this tab's own person, not the one who came.
   const kept = await ana.page.evaluate(async (id) => { const c = (window as never as { prismClient: { scope(): string; updateNote(id: string, p: object, o: object): Promise<unknown>; preserveDraft(id: string, text: string, audience: string): Promise<unknown> } }).prismClient, me = c.scope(); const said = await c.updateNote(id, { content: "Group. Mine.\n" }, { expectedScope: me }).then(() => 200, (e: { status?: number }) => e.status); await c.preserveDraft(id, "Group. Mine.\n", me); return said; }, root.id);
   expect(kept).toBe(403); expect(await onDevice(other)).toMatch(new RegExp(`prism-direct:saves:[^=]*${ana.id}=.*Group\\. Mine\\.`));
+  // The other one's words are not this tab's to show, and their sign-in not its to end.
+  await other.evaluate(([at, w]) => localStorage.setItem(at as string, JSON.stringify({ waiting: [w], reviews: [] })), [`prism-direct:saves:direct:${stack.hub}:garden:somebody-else`, { key: "k", note: { id: "no-such-page", path: "Theirs" }, mine: "Their words.", problem: "This page was deleted.", base: { rev: root.updatedAt, body: "" } }]);
+  await sleep(300); await expect(ana.page.getByTestId("moved")).toBeVisible(); await expect(ana.page.getByTestId("needs-review")).toHaveCount(0); await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
+  await signOut(ana.page); await expect(ana.page.getByTestId("moved")).toHaveCount(0); await expect(ana.page.getByTestId("needs-review")).toHaveText("Needs review (1)"); // opened anew, as whoever is connected
+  await ana.context.close();
+});
+
+test("connected as myself again in another tab: this one hears the vault again", async ({ browser }) => {
+  const rec = await api.make("Late/Hears", "Hears.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.open(rec.id);
+  const mine = await ana.page.evaluate((k) => localStorage.getItem(k)!, KEY), other = await somebodyElse(ana);
+  stack.cut(true); await sleep(300); stack.cut(false); await sleep(2500); // the socket went, and the tab was not to open one as somebody else
+  await other.evaluate(([k, v]) => localStorage.setItem(k!, v!), [KEY, mine] as const); await expect(ana.page.getByTestId("moved")).toHaveCount(0); await sleep(2500);
+  await api.write(await api.stored(rec.id), "Hears again.\n");
+  await expect(ana.editor.or(ana.page.getByText("This page was updated elsewhere"))).toContainText(/Hears again|updated elsewhere/);
+  await ana.context.close();
+});
+
+test("a device whose storage never answers: signing out still ends the key at the hub and leaves", async ({ browser }) => {
+  const ana = await person(browser, stack, site, stack.people[0]); let revoked = 0; ana.context.on("request", (r) => { if (r.url().endsWith("/oauth/revoke")) revoked++; });
+  await ana.context.addInitScript(() => { IDBFactory.prototype.open = () => new EventTarget() as IDBOpenDBRequest; }); await ana.reopen(); await signOut(ana.page);
+  await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible({ timeout: 30_000 }); expect(revoked).toBe(1);
   await ana.context.close();
 });
 
@@ -670,7 +691,7 @@ test("a tab left open from the first person keeps nothing of the second, once th
   await ana.page.goto(site.origin); await ana.page.reload(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
   await (await somebodyElse(ana)).close();
   const third = await ana.context.newPage(); await third.goto(site.origin); await third.getByRole("button", { name: "Account menu" }).click();
-  await ana.page.evaluate((id) => (window as never as { prismClient: { getNote(id: string): Promise<unknown> } }).prismClient.getNote(id).then(() => undefined), rec.id);
+  await ana.page.evaluate((id) => (window as never as { prismClient: { getNote(id: string): Promise<unknown> } }).prismClient.getNote(id).then(() => undefined, () => undefined), rec.id); // refused: it is not this tab's any more
   await third.getByRole("menuitem", { name: "Sign out" }).click(); await expect(third.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
   await sleep(5000); expect(await copies(third)).toEqual([]);
   await ana.context.close();

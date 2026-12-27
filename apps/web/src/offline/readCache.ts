@@ -197,6 +197,9 @@ function withDb<T>(run: (db: IDBDatabase) => Promise<T>): Promise<T> {
   });
 }
 
+/** For what others wait for (signing out, a refusal): a device whose storage doesn't answer at all holds nobody up. The work goes on. */
+const soon = <T,>(work: Promise<T>): Promise<T | void> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<void>((r) => { timer = setTimeout(r, 5_000); })]).finally(() => clearTimeout(timer)); };
+
 function done(t: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     t.oncomplete = () => resolve();
@@ -345,12 +348,12 @@ async function dropOlder(key: string, body: string, mark: CacheMark, stored: num
 export async function cacheDelete(key: string): Promise<void> {
   waiting.delete(key); // a waiting write must never put back what is being removed
   try {
-    return await withDb(async (db) => {
+    return await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").delete(key);
       t.objectStore("index").delete(key);
       await done(t);
-    });
+    }));
   } catch {
     /* ignore */
   }
@@ -365,7 +368,7 @@ export async function forgetCachedNote(scope: string, id: string): Promise<void>
   refusedAt.set(note, ++refusals);
   waiting.delete(note);
   try {
-    return await withDb(async (db) => {
+    return await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
       bodies.delete(note); index.delete(note);
       const row = await result<BodyRow | undefined>(bodies.get(tree)), idx = await result<IndexRow | undefined>(index.get(tree));
@@ -374,7 +377,7 @@ export async function forgetCachedNote(scope: string, id: string): Promise<void>
         if (body.length !== row.body.length) { bodies.put({ ...row, body }); index.put({ ...idx, size: body.length, print: undefined }); }
       }
       await done(t);
-    });
+    }));
   } catch {
     /* ignore */
   }
@@ -422,14 +425,14 @@ async function evict(db: IDBDatabase): Promise<void> {
 export async function cacheDeleteScope(scope: string): Promise<void> {
   for (const k of [...waiting.keys()]) if (k.startsWith(`${scope}|`) || k === scope) waiting.delete(k);
   try {
-    return await withDb(async (db) => {
+    return await soon(withDb(async (db) => {
       const keys = (await result<IDBValidKey[]>(db.transaction("index").objectStore("index").getAllKeys())) as string[];
       const hit = keys.filter((k) => k.startsWith(scope + "|"));
       if (!hit.length) return;
       const t = db.transaction(["bodies", "index"], "readwrite");
       for (const k of hit) { t.objectStore("bodies").delete(k); t.objectStore("index").delete(k); }
       await done(t);
-    });
+    }));
   } catch {
     /* ignore */
   }
@@ -509,14 +512,14 @@ export async function clearReadCache(): Promise<void> {
   if (!noted) newGeneration(); // the storage was full: now there is room, and the other tabs hear of it
   // In-memory device-local state of the previous account goes too (the sidebar's open folders).
   try { window.dispatchEvent(new Event("prism:signed-out")); } catch { /* no window */ }
-  await clearLegacyApiCache();
+  await soon(clearLegacyApiCache());
   try {
-    return await withDb(async (db) => {
+    return await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").clear();
       t.objectStore("index").clear();
       await done(t);
-    });
+    }));
   } catch {
     /* ignore */
   }

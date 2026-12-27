@@ -54,7 +54,7 @@ properties, and making, moving or trashing a page.
   |---|---|
   | Kept pages and the kept list: IndexedDB `prism-read-cache`, and its writes that wait for an idle moment (`readCache.ts`) | key = hub, vault, account, access; written and read back only in the generation it was asked in; emptied by every clear |
   | The pages this tab read last (`seen` in `DirectVaultClient.ts`, memory) | the same key, and the generation: after a clear its text is never used again |
-  | What the screens hold: lists, pages, open editors, tabs, pictures (memory) | the tab belongs to the account, vault and access it started with (`belongs` in `hub.ts`): once that changes it reads and changes nothing more, says so, and offers Reload |
+  | What the screens hold: lists, pages, open editors, tabs, pictures (memory) | the tab belongs to the account, vault and access it started with (`belongs` in `hub.ts`): once that changes it reads and changes nothing more, shows no other's words, says so, and offers Reload |
   | A copy being made (`plans` in `pages.ts`, memory) | one press of Duplicate, in that same tab |
   | The calendar's list, recent searches, open folders (`localStorage`) | per account and vault; removed by the same clear |
   | Blocks written as Markdown (`pageMarkdown.ts`, memory) | by their own text: found only by whoever has that very block already |
