@@ -581,7 +581,7 @@ test("I signed out in another tab: the last words typed here are kept under my n
   const other = await ana.context.newPage(); await other.goto(site.origin); await signOut(other); await expect(other.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
   await expect(ana.page.getByTestId("moved")).toContainText("You signed out in another tab.");
   await ana.type("Signed out.", " Later."); await ana.page.getByRole("button", { name: /review saved changes/i }).first().click(); // refused, and waiting under my name
-  await expect(ana.page.getByRole("alertdialog")).toContainText("They go out when you connect again as yourself."); await ana.page.getByRole("button", { name: "OK" }).click();
+  await expect(ana.page.getByRole("alertdialog")).toContainText("They wait there until you connect again as yourself."); await ana.page.getByRole("button", { name: "OK" }).click();
   await ana.type("Later.", " And later."); await signOut(ana.page); // not saved yet
   await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
   expect((await onDevice(other)).split("\n").filter((l) => l.includes(" And later.")).map((l) => l.startsWith("prism-direct:saves:") && l.includes(ana.id))).toEqual([true]);
@@ -595,6 +595,38 @@ test("somebody else connects while I am asked about signing out: their sign-in i
   await signOut(ana.page); const asked = ana.page.getByRole("alertdialog"); await expect(asked).toContainText("Sign out with unsent changes?");
   const other = await somebodyElse(ana), opened = ana.page.waitForEvent("load"); await asked.getByRole("button", { name: "Sign out" }).click(); await opened;
   expect(await other.evaluate((k) => (JSON.parse(localStorage.getItem(k) ?? "{}") as { user?: string }).user, KEY)).toBe("somebody-else");
+  await ana.context.close();
+});
+
+test("my own access changes while I am asked about signing out: I am signed out all the same", async ({ browser }) => {
+  const rec = await api.make("Late/Asked myself", "Myself.\n"), ana = await person(browser, stack, site, stack.people[0]); await ana.open(rec.id);
+  await ana.context.route("**/api/records/**", (r) => (r.request().method() === "PATCH" ? r.abort() : r.fallback()));
+  await ana.type("Myself.", " Waiting."); await expect(ana.page.getByTestId("waiting")).toBeVisible();
+  await signOut(ana.page); const asked = ana.page.getByRole("alertdialog"); await expect(asked).toBeVisible();
+  const other = await ana.context.newPage(); await other.goto(`${site.origin}/theme-boot.js`);
+  await other.evaluate(([k, access]) => localStorage.setItem(k!, JSON.stringify({ ...(JSON.parse(localStorage.getItem(k!)!) as object), access })), [KEY, jwt(ana.id, { permissions: ["read", "write", { grant: "g1" }] })] as const);
+  await expect(ana.page.getByTestId("moved")).toContainText("Your access to garden changed.");
+  await asked.getByRole("button", { name: "Sign out" }).click(); await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible();
+  expect(await other.evaluate((k) => localStorage.getItem(k), KEY)).toBeNull();
+  await ana.context.close();
+});
+
+test("tidying up spares a page that was stored anew since it was judged", async ({ browser }) => {
+  const rec = await api.make("Late/Anew", "Anew.\n"), old = await api.make("Late/Not anew", "Left behind.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, "Anew."); await readable(ana, old.id, "Left behind."); await ana.page.goto(`${site.origin}/theme-boot.js`);
+  await ana.page.evaluate(() => localStorage.setItem("prism:cache-generation", "9.anew"));
+  // As another tab would: right after the list of kept pages was read, before anything is deleted.
+  await ana.context.addInitScript((id) => {
+    const all = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (this: IDBObjectStore, ...a: []) {
+      const asked = all.apply(this, a) as IDBRequest<Array<{ key: string }>>, db = this.transaction.db;
+      if (this.name === "index") asked.addEventListener("success", () => { const row = asked.result.find((r) => r.key.endsWith(`/notes/${id}`)); if (row) db.transaction("index", "readwrite").objectStore("index").put({ ...row, gen: "9.anew", stored: Date.now() }); });
+      return asked;
+    } as never;
+  }, rec.id);
+  await ana.context.route("**/api/records/**", (r) => r.abort()); // nothing brings it back but the store itself
+  await ana.reopen(); await until("tidied up", async () => !(await copies(ana.page, "Left behind.")).length);
+  await sleep(1000); expect(await copies(ana.page, "Anew.")).toHaveLength(1);
   await ana.context.close();
 });
 
