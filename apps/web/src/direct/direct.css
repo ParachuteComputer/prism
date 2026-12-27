@@ -1,5 +1,8 @@
 .direct-bar[hidden] { display: none; }
-@media (max-width: 767px) { .direct-bar { left: 8px; right: 8px !important; bottom: 80px !important; flex-wrap: wrap; } }
+@media (max-width: 767px) {
+  .direct-bar { left: 8px; right: 8px !important; bottom: calc(80px + env(safe-area-inset-bottom)) !important; flex-wrap: wrap; }
+  .prism-workspace-canvas { --workspace-bottom-inset: calc(76px + var(--direct-bar, 0px)) !important; } /* the last line can be scrolled clear of the bar */
+}
 .direct-bar { position: fixed; right: 12px; bottom: 44px; z-index: 40; display: flex; gap: 10px; align-items: center; padding: 6px 10px; font-size: 12px; background: var(--bg-base); color: var(--text-primary); border: 1px solid currentColor; border-radius: 8px; }
 .direct-bar button, .direct-dialog button { padding: 6px 12px; min-height: 32px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; cursor: pointer; }
 .direct-bar button[data-testid="needs-review"] { font-weight: 700; border-width: 2px; }
