@@ -47,7 +47,8 @@ type Me = { vault: string; hub: string; scope: string };
 /** The last words typed go to the vault, or wait on this device, before the page is left. */
 const leave = async (then: () => void | Promise<void>): Promise<void> => {
   const tooLong = new Promise<never>((_r, no) => setTimeout(no, 15_000)); // a vault or a hub that never answers
-  try { await Promise.race([flushAllPendingSaves(), tooLong]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
+  const kept = flushAllPendingSaves().catch((e) => { if (movedOn()) return flushAllPendingSaves(); throw e; }); // refused, and filed under this tab's own person: the second look finds nothing left
+  try { await Promise.race([kept, tooLong]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
   try { await then(); } catch (e) { return showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : `${(e as Error).message} Nothing is lost: your words are on this device.`); }
 };
 

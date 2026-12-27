@@ -97,6 +97,8 @@ interface IndexRow {
   stored?: number;
   /** When a stored tree was asked for: one asked for earlier does not replace it. */
   asked?: number;
+  /** The generation it was kept in (rows written before this field: none). */
+  gen?: string;
   /** No body: a text of this revision could not be kept. An answer from before it, with an older one, is not kept either. */
   rev?: string;
   /** Fingerprint of the stored body (trees only): an unchanged tree is not written again. */
@@ -113,9 +115,11 @@ interface BodyRow {
 const GENERATION_KEY = "prism:cache-generation";
 let clears = 0; // this tab's own count: it stands where localStorage does not work
 function generation(): string {
-  let shared: string | null = null;
-  try { shared = localStorage.getItem(GENERATION_KEY); } catch { /* private mode */ }
-  return `${clears}|${shared ?? ""}`;
+  return `${clears}|${shared()}`;
+}
+/** The part all tabs and later starts know: it stands with every kept answer. A clear the device's storage did not carry out still counts. */
+function shared(): string {
+  try { return localStorage.getItem(GENERATION_KEY) ?? ""; } catch { return ""; /* private mode */ }
 }
 function newGeneration(): boolean {
   clears++;
@@ -197,8 +201,8 @@ function withDb<T>(run: (db: IDBDatabase) => Promise<T>): Promise<T> {
   });
 }
 
-/** For what others wait for (signing out, a refusal): a device whose storage doesn't answer at all holds nobody up. The work goes on. */
-const soon = <T,>(work: Promise<T>): Promise<T | void> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<void>((r) => { timer = setTimeout(r, 5_000); })]).finally(() => clearTimeout(timer)); };
+/** For what others wait for (signing out, a refusal, a page with no network): a device whose storage doesn't answer at all holds nobody up. The work goes on. */
+const soon = <T,>(work: Promise<T>, ms = 5_000): Promise<T | void> => { let timer: ReturnType<typeof setTimeout> | undefined; return Promise.race([work, new Promise<void>((r) => { timer = setTimeout(r, ms); })]).finally(() => clearTimeout(timer)); };
 
 function done(t: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -260,20 +264,20 @@ export async function cacheGet(key: string): Promise<{ body: string; contentType
   const w = waiting.get(key), now = w ? allowed(key, w.body, w.mark) : null;
   if (w && now !== null) return { body: now, contentType: w.contentType, stored: w.stored };
   try {
-    return await withDb(async (db) => {
+    return (await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
       const row = await result<BodyRow | undefined>(t.objectStore("bodies").get(key));
       if (!row) return null;
       const idx = await result<IndexRow | undefined>(t.objectStore("index").get(key));
-      if (!idx || Date.now() - (idx.stored ?? idx.at) > maxAge(key)) {
-        // Too old to trust offline: it is re-validated on reconnect or gone.
+      if (!idx || !current(idx) || Date.now() - (idx.stored ?? idx.at) > maxAge(key)) {
+        // Cleared, or too old to trust offline: it is re-validated on reconnect or gone.
         t.objectStore("bodies").delete(key);
         t.objectStore("index").delete(key);
         return null;
       }
       t.objectStore("index").put({ ...idx, at: Date.now() }); // LRU touch
       return { body: row.body, contentType: row.contentType, stored: idx.stored ?? idx.at };
-    });
+    }), 15_000)) ?? null;
   } catch {
     return null;
   }
@@ -290,7 +294,7 @@ export async function cachePut(key: string, body: string, contentType: string, m
       const t = db.transaction(["bodies", "index"], "readwrite"), bodies = t.objectStore("bodies"), index = t.objectStore("index");
       const idx = await result<IndexRow | undefined>(index.get(key));
       const asked = isTreeKey(key) ? mark.at : undefined;
-      if (asked && idx?.asked && idx.asked > asked && idx.asked <= Date.now()) return;
+      if (asked && idx?.asked && current(idx) && idx.asked > asked && idx.asked <= Date.now()) return;
       if (revision && since(idx, mark)) {
         const row = await result<BodyRow | undefined>(bodies.get(key)), there = row ? revision(row.body) : idx!.rev;
         if (there !== undefined && there > revision(body)) return;
@@ -306,14 +310,14 @@ export async function cachePut(key: string, body: string, contentType: string, m
       if (idx && there === 1 && now === body) {
         cacheStats.compared++;
         if (idx.print === fingerprint(body)) {
-          index.put({ ...idx, at, stored: Math.min(at, Math.max(idx.stored ?? 0, stored)), asked });
+          index.put({ ...idx, at, stored: Math.min(at, Math.max(idx.stored ?? 0, stored)), asked, gen: shared() });
           await done(t);
           cacheStats.unchangedSkips++;
           return;
         }
       }
       bodies.put({ key, body: now, contentType } satisfies BodyRow);
-      index.put({ key, size: now.length, at, stored, asked } satisfies IndexRow);
+      index.put({ key, size: now.length, at, stored, asked, gen: shared() } satisfies IndexRow);
       await done(t);
       cacheStats.bodyWrites++;
       printLater(key, now, stored);
@@ -324,8 +328,10 @@ export async function cachePut(key: string, body: string, contentType: string, m
     await dropOlder(key, body, mark, arrived, revision);
   }
 }
+/** Kept before the last clear, which the device did not carry out? Then it counts for nothing. */
+const current = (idx: IndexRow): boolean => idx.gen === undefined || idx.gen === shared();
 /** Was this stored after the mark? (A time in the future is a clock put back since: it says nothing.) */
-const since = (idx: IndexRow | undefined, mark: CacheMark): boolean => { const stored = idx ? idx.stored ?? idx.at : 0; return stored > mark.at && stored <= Date.now(); };
+const since = (idx: IndexRow | undefined, mark: CacheMark): boolean => { if (idx && !current(idx)) return false; const stored = idx ? idx.stored ?? idx.at : 0; return stored > mark.at && stored <= Date.now(); };
 /** This text of a page can't be kept: then an older one is not kept as if it were the page either, now or when it lands later. Its revision stands there instead. */
 async function dropOlder(key: string, body: string, mark: CacheMark, stored: number, revision?: RevisionOf): Promise<void> {
   if (!revision) return;
@@ -338,7 +344,7 @@ async function dropOlder(key: string, body: string, mark: CacheMark, stored: num
     if (there !== undefined && ((row && there === at) || (since(idx, mark) && there > at))) return;
     if (allowed(key, body, mark) === null) return; // cleared or refused meanwhile: nothing of it stays, not even this
     bodies.delete(key);
-    if (leaveRev) index.put({ key, size: 0, at: Date.now(), stored, rev: at } satisfies IndexRow); else index.delete(key);
+    if (leaveRev) index.put({ key, size: 0, at: Date.now(), stored, rev: at, gen: shared() } satisfies IndexRow); else index.delete(key);
     await done(t);
   });
   // Not even room for the revision: the older text goes all the same.
@@ -500,8 +506,8 @@ export async function clearLegacyApiCache(): Promise<void> {
   catch { /* CacheStorage may be unavailable in private browsing. */ }
 }
 
-/** Drop everything (sign-out, 401, account switch). */
-export async function clearReadCache(): Promise<void> {
+/** Drop everything (sign-out, 401, account switch). False: the device's storage has not done it (yet). */
+export async function clearReadCache(): Promise<boolean> {
   const noted = newGeneration(); // first, and at once: whatever is on its way belongs to the one before
   refusedAt.clear();
   waiting.clear(); // sign-out / account change: nothing waiting is written afterwards
@@ -514,14 +520,15 @@ export async function clearReadCache(): Promise<void> {
   try { window.dispatchEvent(new Event("prism:signed-out")); } catch { /* no window */ }
   await soon(clearLegacyApiCache());
   try {
-    return await soon(withDb(async (db) => {
+    return (await soon(withDb(async (db) => {
       const t = db.transaction(["bodies", "index"], "readwrite");
       t.objectStore("bodies").clear();
       t.objectStore("index").clear();
       await done(t);
-    }));
+      return true;
+    }))) ?? false;
   } catch {
-    /* ignore */
+    return false;
   }
 }
 
@@ -531,7 +538,7 @@ export async function bindCacheUser(email: string | undefined): Promise<boolean>
   try {
     const prev = localStorage.getItem(USER_KEY);
     const changed = !!prev && prev !== email;
-    if (changed) await clearReadCache();
+    if (changed && !(await clearReadCache())) return true; // not emptied: the next start does it, for the old name stays
     localStorage.setItem(USER_KEY, email);
     return changed;
   } catch {

@@ -569,7 +569,19 @@ test("somebody else connects while I am at work in this tab: a long action stops
   // The other one's words are not this tab's to show, and their sign-in not its to end.
   await other.evaluate(([at, w]) => localStorage.setItem(at as string, JSON.stringify({ waiting: [w], reviews: [] })), [`prism-direct:saves:direct:${stack.hub}:garden:somebody-else`, { key: "k", note: { id: "no-such-page", path: "Theirs" }, mine: "Their words.", problem: "This page was deleted.", base: { rev: root.updatedAt, body: "" } }]);
   await sleep(300); await expect(ana.page.getByTestId("moved")).toBeVisible(); await expect(ana.page.getByTestId("needs-review")).toHaveCount(0); await expect(ana.page.getByTestId("waiting")).toHaveCount(0);
+  await ana.type("Group.", " Last."); // not saved yet
   await signOut(ana.page); await expect(ana.page.getByTestId("moved")).toHaveCount(0); await expect(ana.page.getByTestId("needs-review")).toHaveText("Needs review (1)"); // opened anew, as whoever is connected
+  expect((await onDevice(other)).split("\n").filter((l) => l.includes(" Last.")).map((l) => l.startsWith("prism-direct:saves:") && l.includes(ana.id))).toEqual([true]);
+  await ana.context.unrouteAll({ behavior: "ignoreErrors" });
+  await ana.context.close();
+});
+
+test("a clear the device did not carry out still counts: what was kept before it is not shown", async ({ browser }) => {
+  const rec = await api.make("Late/Uncleared", "Uncleared.\n"), ana = await person(browser, stack, site, stack.people[0]);
+  await readable(ana, rec.id, "Uncleared."); await ana.reopen(); await expect(ana.page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  const read = () => ana.page.evaluate((id) => (window as never as Writing).prismClient.getNote(id).then((n) => (n as { content: string }).content, (e: Error) => e.name), rec.id);
+  await ana.context.setOffline(true); expect(await read()).toBe("Uncleared.\n");
+  await ana.page.evaluate(() => localStorage.setItem("prism:cache-generation", "9.anew")); expect(await read()).toBe("TypeError");
   await ana.context.close();
 });
 
@@ -585,7 +597,10 @@ test("connected as myself again in another tab: this one hears the vault again",
 
 test("a device whose storage never answers: signing out still ends the key at the hub and leaves", async ({ browser }) => {
   const ana = await person(browser, stack, site, stack.people[0]); let revoked = 0; ana.context.on("request", (r) => { if (r.url().endsWith("/oauth/revoke")) revoked++; });
-  await ana.context.addInitScript(() => { IDBFactory.prototype.open = () => new EventTarget() as IDBOpenDBRequest; }); await ana.reopen(); await signOut(ana.page);
+  await ana.context.addInitScript(() => { IDBFactory.prototype.open = () => new EventTarget() as IDBOpenDBRequest; }); await ana.reopen();
+  // Nor does a page asked for with no network wait for ever.
+  await ana.context.route("**/api/records/**", (r) => r.abort()); expect(await ana.page.evaluate(() => (window as never as Writing).prismClient.getNote("any").then(() => "", (e: Error) => e.name))).toBe("TypeError");
+  await signOut(ana.page);
   await expect(ana.page.getByRole("button", { name: "Connect to Parachute" })).toBeVisible({ timeout: 30_000 }); expect(revoked).toBe(1);
   await ana.context.close();
 });

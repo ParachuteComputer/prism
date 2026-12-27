@@ -6,7 +6,7 @@
  */
 import { applyInPlace, discardPendingSaves, editorSaveState, flushPendingSaves, hasUnsentTyping, inferContentType, useUIStore, VaultRequestError, type Note } from "@prism/core/shell";
 import { merge3, mergeClean, resolveMerge, type Choice, type Merge } from "@prism/core/merge3";
-import { LATE, moved, personOf, readsAll, scope, session } from "./hub";
+import { LATE, moved, personOf, readsAll, scope, session, whose } from "./hub";
 import { about, hold, keepPage, readPage as read } from "./offline";
 import { toNote, type Rec } from "./records";
 import { noteChanged } from "./live";
@@ -46,7 +46,7 @@ async function deliver(at: string, w: Waiting, over = () => false): Promise<Note
     if (over()) throw new VaultRequestError(LATE, "Not sent in time.");
     try {
       const note = toNote(await about<Rec>(w.note.id, "PATCH", "", { body: text, if_updated_at: rev }));
-      settled();
+      if (!over()) settled(); // given up: a question under this key may be about newer words
       return text === w.mine ? note : { ...note, _merged: true };
     } catch (error) {
       if (!(error instanceof VaultRequestError) || error.status !== 409) throw error;
@@ -102,6 +102,8 @@ export function park(audience: string, note: Note | undefined, id: string, mine:
   const entry: Waiting = { key: `${id}|parked|${tab}`, note: { ...(note ?? { id, path: null, metadata: null, createdAt: "", updatedAt: null, tags: null }), content: "" }, mine, base: { rev: "1970-01-01T00:00:00.000Z", body: "" } };
   keep(SAVES + audience, (k) => ({ ...k, waiting: [...k.waiting.filter((w) => w.key !== entry.key), entry] }));
 }
+/** What waits of this tab's own person, whoever is connected now. */
+export const own = () => (moved() ? onDisk(SAVES + whose()) : kept());
 /** Read past `shown`: that remembers one place, and is what the screen compares with. */
 const onDisk = (at: string): Kept => JSON.parse(localStorage.getItem(at) ?? "null") as Kept | null ?? EMPTY;
 /** Whose unsent words this device holds, by the audience they belong to (for the sign-in screen). */

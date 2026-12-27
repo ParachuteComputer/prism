@@ -5,7 +5,7 @@ import { moved, scope, stay, vault, whose } from "./hub";
 import { about, current, forgetPage, hold, keepPage, type Hold, onlyThese, pageKey, readOr, readPage, standing } from "./offline";
 import { pagesOver } from "./pages";
 import { toNote, type Rec } from "./records";
-import { kept, park, save, unsent } from "./saves";
+import { kept, own, park, save, unsent } from "./saves";
 
 const PAGE = 1000; // the most one list call returns
 const query = (q: Record<string, string | number | boolean | undefined>) => `?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`;
@@ -105,8 +105,8 @@ const records: VaultClient = {
     if (audience !== scope()) return park(audience, before(id, audience), id, content);
     if (!kept().reviews.some((r) => r.note.id === id && r.mine === content)) throw new Error("This draft is not on the device.");
   },
-  hasPendingWrites: async () => kept().waiting.length + kept().reviews.length > 0,
-  hasPendingWritesFor: async (id) => [...kept().waiting, ...kept().reviews].some((w) => w.note.id === id),
+  hasPendingWrites: async () => own().waiting.length + own().reviews.length > 0,
+  hasPendingWritesFor: async (id) => [...own().waiting, ...own().reviews].some((w) => w.note.id === id),
   deleteNote: async (id) => { const who = scope(); await about(id, "DELETE"); await forgetPage(who, id); },
   search: async (text, tags, limit) => (await byTag(tags?.[0], { search: text, include_body: true }, limit ?? 50)).map(toNote).filter((n) => (tags ?? []).every((t) => n.tags?.includes(t))),
 
