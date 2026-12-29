@@ -75,8 +75,8 @@ test("in the app: Connect again, pressed twice, opens one page that leads back; 
   // The page loads again the moment the answer is there: with the words of the last second.
   await page.evaluate(() => addEventListener("pagehide", () => sessionStorage.setItem("on-screen", document.querySelector(".ProseMirror")!.textContent!)));
   await text.click(); await page.keyboard.press("End"); let typing = true;
-  const loaded = page.waitForEvent("load").then(() => { typing = false; }); void it.approve().catch(() => undefined);
-  let typed = 0; while (typing && typed < 400) { await page.keyboard.type(` w${typed}`).then(() => typed++, () => undefined); await page.waitForTimeout(100); }
+  const loaded = page.waitForEvent("load").then(() => { typing = false; });
+  let typed = 0; while (typing && typed < 400) { if (typed === 5) void it.approve().catch(() => undefined); await page.keyboard.type(` w${typed}`).then(() => typed++, () => undefined); await page.waitForTimeout(100); }
   await loaded; const seen = (await page.evaluate(() => sessionStorage.getItem("on-screen")))!; expect(seen).toContain(" w3");
   await until("all that was on the screen is in the vault", async () => (await api.stored(plan.id)).body.trim() === seen.trim(), 30_000);
   await it.end();
