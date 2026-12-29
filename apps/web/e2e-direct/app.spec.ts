@@ -83,7 +83,9 @@ test("in the app: Connect again, pressed twice, opens one page that leads back; 
 });
 
 test("in the app: a file goes to the program; Back closes what is open, then goes back, then says there is nothing left", async ({ browser }) => {
-  await api.make("Garden/Apples", "One.\n"); await api.make("Garden/Berries", "Two.\n"); const it = await connected(browser), { page } = it;
+  await api.make("Garden/Apples", "One.\n"); await api.make("Garden/Berries", "Two.\n"); await api.make("Garden/Dune", "Sand.\n", { tags: ["book"] });
+  await api.make("Garden/Books", "", { fields: { prism_type: "database", prism_database: { version: 1, source: { tags: ["book"] }, views: [{ id: "all", name: "All", type: "table" }] } } });
+   const it = await connected(browser), { page } = it;
   await page.evaluate(() => { const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob(["x,y"], { type: "text/csv" })); l.download = "list.csv"; document.body.append(l); l.click(); l.remove(); });
   await expect(page.getByText("“list.csv” is in your Downloads.")).toBeVisible(); expect(it.saved).toEqual([{ name: "list.csv", data: "x,y" }]);
   expect(await press(page)).toBe(true); await expect(page.getByText("“list.csv” is in your Downloads.")).toHaveCount(0);
@@ -95,6 +97,9 @@ test("in the app: a file goes to the program; Back closes what is open, then goe
   await go("Apples"); await see("One."); await go("Berries"); await see("Two.");
   expect(await press(page)).toBe(true); await see("One.");
   await go("Berries"); await see("Two."); await page.getByRole("button", { name: /^Close Apples/ }).click(); // the page before is gone: nothing to go back to
+  // A row's page, opened beside its table, closes before the table does.
+  await go("Books"); await page.locator("#workspace-document table").getByRole("button", { name: "Dune", exact: true }).click(); const beside = page.locator(".db-peek"); await expect(beside).toBeVisible();
+  expect(await press(page)).toBe(true); await expect(beside).toHaveCount(0); await expect(page.locator("#workspace-document table")).toBeVisible();
   let left = 5; while (left-- && (await press(page))); expect(left).toBeGreaterThan(0); // it ends: Android then puts the app away
   await it.end();
 });
