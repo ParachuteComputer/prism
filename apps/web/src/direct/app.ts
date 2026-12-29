@@ -43,8 +43,10 @@ function keepFiles(): void {
 function goBack(): boolean {
   const top = [...document.querySelectorAll("dialog")].filter((d) => d.open).pop();
   if (top) { if (top.dispatchEvent(new Event("cancel", { cancelable: true }))) top.close(); return true; }
-  const picture = document.querySelector<HTMLElement>(".prism-lightbox-close"); // the one layer that is no <dialog>
+  const picture = document.querySelector<HTMLElement>(".prism-lightbox-close");
   if (picture) { picture.click(); return true; }
+  const sheet = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not(dialog)')].pop(); // drawn as a dialog: closes at Escape, unless it is busy
+  if (sheet) { sheet.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); return true; }
   const { activeTabId, navBack } = useUIStore.getState();
   navBack(); // does nothing when the pages before are all closed
   return useUIStore.getState().activeTabId !== activeTabId;

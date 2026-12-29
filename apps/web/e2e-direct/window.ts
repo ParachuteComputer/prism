@@ -7,6 +7,8 @@
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +49,13 @@ try {
 
   await start(); picture("01-first-screen");
   // Hub address, vault, Connect.
-  const connect = () => keys("-k", "Tab", "-M", "ctrl", "a", "-m", "ctrl", stack.hub, "-k", "Tab", "-M", "ctrl", "a", "-m", "ctrl", stack.vault, "-k", "Return");
-  await connect(); await until("the browser is asked", () => addresses().length === 1); await sleep(500);
+  const connect = (hub: string, ...first: string[]) => keys(...first, "-M", "ctrl", "a", "-m", "ctrl", hub, "-k", "Tab", "-M", "ctrl", "a", "-m", "ctrl", stack.vault, "-k", "Return");
+  // A hub that says nothing, as one behind a VPN that is off: Cancel, and no word of an error. The picture shows it: the web view's own words for this are not Chromium's.
+  let heard = 0; const mute = createServer(() => { heard++; }); await new Promise<void>((r) => mute.listen(0, "127.0.0.1", r));
+  await connect(`http://127.0.0.1:${(mute.address() as AddressInfo).port}`, "-k", "Tab"); await until("the silent hub is asked", () => heard > 0);
+  await keys("-k", "Tab", "-k", "Return"); picture("01-cancelled-at-a-silent-hub"); mute.close(); mute.closeAllConnections();
+  await keys("-M", "shift", "-k", "Tab", "-k", "Tab", "-k", "Tab", "-m", "shift");
+  await connect(stack.hub); await until("the browser is asked", () => addresses().length === 1); await sleep(500);
   const door = (await fetch(new URL("/", new URL(addresses()[0]).searchParams.get("redirect_uri")!))).status; // 404: it listens, and that was not the way back
   await keys("-k", "Tab", "-k", "Return"); // Cancel
   const shut = await fetch(new URL(addresses()[0]).searchParams.get("redirect_uri")!).then(() => false, () => true);

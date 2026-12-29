@@ -73,15 +73,20 @@ const redirect = () => location.origin + location.pathname;
 export async function signIn(hubAddress: string, vault: string, opened?: () => void): Promise<"leaving" | "connected" | "stopped"> {
   const hub = new URL(hubAddress).origin;
   if (!inApp) { const { page, attempt } = await register(hub, vault, redirect()); sessionStorage.setItem(ATTEMPT, JSON.stringify(attempt)); location.assign(page); return "leaving"; }
+  asking?.abort(STOPPED);
   const mine = (asking = new AbortController()), late = setTimeout(() => mine.abort(new TypeError("no answer")), 30_000); // a hub that says nothing, as one behind a VPN that is off
   try {
     const back = await wayBack(), { page, attempt } = await register(hub, vault, back, mine.signal);
     clearTimeout(late); opened?.();
     const answer = await throughBrowser(page, attempt.state);
     if (answer === null) return "stopped";
-    await trade(attempt, new URLSearchParams(answer), back);
+    await trade(attempt, new URLSearchParams(answer), back, mine.signal);
     return "connected";
-  } catch (e) { if (e === STOPPED) return "stopped"; throw e; } finally { clearTimeout(late); }
+  } catch (e) {
+    const why: unknown = mine.signal.aborted ? mine.signal.reason : e; // WebKitGTK gives its own words for a question given up, not the reason
+    if (why === STOPPED) return "stopped";
+    throw why;
+  } finally { clearTimeout(late); }
 }
 let asking: AbortController | undefined;
 const STOPPED = new Error("stopped");
@@ -100,10 +105,14 @@ async function register(hub: string, vault: string, back: string, signal?: Abort
   return { page, attempt };
 }
 /** The hub's answer to this sign-in: a code, traded for this person's key, or a no. */
-async function trade(attempt: Attempt | null, query: URLSearchParams, back: string): Promise<void> {
+async function trade(attempt: Attempt | null, query: URLSearchParams, back: string, stop?: AbortSignal): Promise<void> {
   if (query.has("error")) throw new Error(query.get("error_description") ?? "The hub did not let you in.");
   if (!attempt || query.get("state") !== attempt.state) throw new Error("That sign-in was not started here. Try again.");
-  await inTime((signal) => take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: back, code_verifier: attempt.verifier }, signal), undefined, NO_KEY);
+  await inTime((late) => {
+    const over = new AbortController(); // too late, or stopped by the person
+    for (const s of [late, stop]) if (s?.aborted) over.abort(); else s?.addEventListener("abort", () => over.abort());
+    return take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: back, code_verifier: attempt.verifier }, over.signal);
+  }, undefined, NO_KEY);
 }
 
 /** Is this address the hub's answer to a sign-in begun in this tab? */

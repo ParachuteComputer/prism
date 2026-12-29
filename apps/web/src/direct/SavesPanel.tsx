@@ -44,18 +44,19 @@ function Question({ review, done }: { review: Review; done: () => void }) {
 }
 
 type Me = { vault: string; hub: string; scope: string };
+/** A vault or a hub that never answers. */
+const tooLong = () => new Promise<never>((_r, no) => setTimeout(no, 15_000));
 /** The last words typed go to the vault, or wait on this device, before the page is left. */
 const leave = async (then: () => void | Promise<void>): Promise<void> => {
-  const tooLong = new Promise<never>((_r, no) => setTimeout(no, 15_000)); // a vault or a hub that never answers
   const kept = flushAllPendingSaves().catch((e) => { if (whose() !== scope()) return flushAllPendingSaves(); throw e; }); // refused, and filed under this tab's own person: the second look finds nothing left
-  try { await Promise.race([kept, tooLong]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
+  try { await Promise.race([kept, tooLong()]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
   try { await then(); } catch (e) { return showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : `${(e as Error).message} Nothing is lost: your words are on this device.`); }
 };
 
 /** Whoever is connected by now: this tab's last words are filed under its own person first. */
 const reload = () => {
   document.body.inert = true; // nothing is typed between the last save and the new page
-  void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => { document.body.inert = false; return showMessage("Your last words could not be kept. Copy them first."); });
+  void Promise.race([flushAllPendingSaves().catch(flushAllPendingSaves), tooLong()]).then(() => location.reload(), () => { document.body.inert = false; return showMessage("Your last words could not be kept. Copy them first."); });
 };
 
 /** The sidebar's account menu: which vault and hub this is, and the way out. */

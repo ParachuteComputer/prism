@@ -57,6 +57,10 @@ test("in the app: the first screen says which build it is; Cancel works while th
   await page.getByRole("button", { name: "Cancel" }).click(); await expect(connectButton(page)).toBeEnabled(); expect(it.asked).toEqual([]);
   silent = false; await connectButton(page).click(); await waiting(page).waitFor(); expect(it.asked).toHaveLength(1);
   await page.getByRole("button", { name: "Cancel" }).click(); await expect(connectButton(page)).toBeEnabled(); await expect(page.getByRole("alert")).toHaveCount(0);
+  // Said yes at the hub, and then Cancel, while the hub is slow to hand out the key: nobody is connected.
+  await page.route("**/oauth/token", () => undefined); await connectButton(page).click(); await waiting(page).waitFor(); await it.approve();
+  await page.getByRole("button", { name: "Cancel" }).click(); await expect(connectButton(page)).toBeEnabled({ timeout: 5_000 }); await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("prism-direct:session"))).toBeNull();
   await it.end();
 });
 
@@ -83,6 +87,8 @@ test("in the app: a file goes to the program; Back closes what is open, then goe
   await page.evaluate(() => { const l = document.createElement("a"); l.href = URL.createObjectURL(new Blob(["x,y"], { type: "text/csv" })); l.download = "list.csv"; document.body.append(l); l.click(); l.remove(); });
   await expect(page.getByText("“list.csv” is in your Downloads.")).toBeVisible(); expect(it.saved).toEqual([{ name: "list.csv", data: "x,y" }]);
   expect(await press(page)).toBe(true); await expect(page.getByText("“list.csv” is in your Downloads.")).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+Slash"); const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" }); await expect(keys).toBeVisible();
+  expect(await press(page)).toBe(true); await expect(keys).toHaveCount(0);
   const see = (words: string) => expect(page.locator(".ProseMirror").first()).toContainText(words);
   const tree = page.getByRole("tree"), go = (name: string) => tree.getByRole("button", { name, exact: true }).click();
   await go("Garden");
