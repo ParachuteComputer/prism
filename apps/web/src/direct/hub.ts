@@ -5,7 +5,7 @@
  */
 import { VaultRequestError } from "@prism/core/shell";
 import { clearReadCache } from "../offline/readCache";
-import { inApp, throughBrowser, wayBack } from "./app";
+import { inApp, stopWaiting, throughBrowser, wayBack } from "./app";
 
 interface Session { hub: string; vault: string; clientId: string; access: string; refresh: string; expires: number; user: string; ended?: boolean }
 interface Attempt { hub: string; vault: string; clientId: string; verifier: string; state: string; hash: string }
@@ -68,24 +68,36 @@ const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replac
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const redirect = () => location.origin + location.pathname;
 
-/** In a browser the page itself goes to the hub, and `finishSignIn` takes it up when it is back. In the app the person's own browser goes, this waits
- *  for its answer, and the page loads again, connected. False: they stopped waiting. */
-export async function signIn(hubAddress: string, vault: string): Promise<boolean> {
-  const hub = new URL(hubAddress).origin, back = inApp ? await wayBack() : redirect();
+/** In a browser the page itself goes to the hub ("leaving"), and `finishSignIn` takes it up when it is back. In the app the person's own browser goes
+ *  (`opened`: now), and this waits for its answer. "connected": the page has to be loaded again. A new sign-in in the app ends the one before it (sign_in.rs). */
+export async function signIn(hubAddress: string, vault: string, opened?: () => void): Promise<"leaving" | "connected" | "stopped"> {
+  const hub = new URL(hubAddress).origin;
+  if (!inApp) { const { page, attempt } = await register(hub, vault, redirect()); sessionStorage.setItem(ATTEMPT, JSON.stringify(attempt)); location.assign(page); return "leaving"; }
+  const mine = (asking = new AbortController()), late = setTimeout(() => mine.abort(new TypeError("no answer")), 30_000); // a hub that says nothing, as one behind a VPN that is off
+  try {
+    const back = await wayBack(), { page, attempt } = await register(hub, vault, back, mine.signal);
+    clearTimeout(late); opened?.();
+    const answer = await throughBrowser(page, attempt.state);
+    if (answer === null) return "stopped";
+    await trade(attempt, new URLSearchParams(answer), back);
+    return "connected";
+  } catch (e) { if (e === STOPPED) return "stopped"; throw e; } finally { clearTimeout(late); }
+}
+let asking: AbortController | undefined;
+const STOPPED = new Error("stopped");
+/** In the app: not now, whether the hub or the person is being waited for. */
+export const stopSignIn = () => { asking?.abort(STOPPED); void stopWaiting(); };
+/** Prism, made known to the hub, and the hub's page for this sign-in. */
+async function register(hub: string, vault: string, back: string, signal?: AbortSignal): Promise<{ page: string; attempt: Attempt }> {
   const made = await fetch(`${hub}/oauth/register`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    signal, method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: "Prism", redirect_uris: [back], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
   });
   if (!made.ok) throw new Error(`The hub refused to register Prism (${made.status}).`);
   const attempt: Attempt = { hub, vault, clientId: ((await made.json()) as { client_id: string }).client_id, verifier: random(), state: random(), hash: location.hash };
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(attempt.verifier))));
   const page = `${hub}/oauth/authorize?${new URLSearchParams({ client_id: attempt.clientId, redirect_uri: back, response_type: "code", scope: `vault:${vault}:read vault:${vault}:write`, code_challenge: challenge, code_challenge_method: "S256", state: attempt.state })}`;
-  if (!inApp) { sessionStorage.setItem(ATTEMPT, JSON.stringify(attempt)); location.assign(page); return true; }
-  const answer = await throughBrowser(page, attempt.state);
-  if (answer === null) return false;
-  await trade(attempt, new URLSearchParams(answer), back);
-  location.reload();
-  return true;
+  return { page, attempt };
 }
 /** The hub's answer to this sign-in: a code, traded for this person's key, or a no. */
 async function trade(attempt: Attempt | null, query: URLSearchParams, back: string): Promise<void> {

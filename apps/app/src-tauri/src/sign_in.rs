@@ -26,6 +26,19 @@ impl Waiting {
     fn put(&self, now: Option<Open>) -> Option<Open> {
         std::mem::replace(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()), now)
     }
+    /// The way back this page names, and word of when to stop. None, and nothing changes, if it is not the one that is open.
+    fn ask(&self, page: &Url) -> Option<(TcpListener, oneshot::Receiver<()>)> {
+        let port = page.query_pairs().find(|(k, _)| k == "redirect_uri").and_then(|(_, to)| Url::parse(&to).ok()?.port())?;
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(&*now, Some(Open::Bound(door)) if door.local_addr().is_ok_and(|at| at.port() == port)) {
+            return None;
+        }
+        let (stop, stopped) = oneshot::channel();
+        match now.replace(Open::Asked(stop)) {
+            Some(Open::Bound(door)) => Some((door, stopped)),
+            _ => None,
+        }
+    }
 }
 
 /// Where the hub is to send the browser back to. An earlier sign-in still waiting is over.
@@ -47,11 +60,7 @@ pub fn stop_waiting(waiting: State<'_, Waiting>) {
 #[tauri::command]
 pub async fn through_browser<R: Runtime>(app: AppHandle<R>, waiting: State<'_, Waiting>, url: String, state: String) -> Result<Option<String>, String> {
     let page = Url::parse(&url).ok().filter(may_open).ok_or("Prism opens a hub over https only, or one on this device.")?;
-    let (stop, stopped) = oneshot::channel();
-    let Some(Open::Bound(door)) = waiting.put(Some(Open::Asked(stop))) else {
-        waiting.put(None);
-        return Ok(None); // stopped before the browser was opened
-    };
+    let Some((door, stopped)) = waiting.ask(&page) else { return Ok(None) }; // stopped, or another sign-in begun, before the browser was opened
     app.opener().open_url(page.as_str(), None::<&str>).map_err(|e| format!("Your browser did not open ({e})."))?;
     let back = tokio::select! {
         back = answered(door, &state) => Some(back),
@@ -153,6 +162,21 @@ mod tests {
         for no in ["http://hub.example/", "file:///etc/passwd", "https://me:pw@hub.example/", "javascript:alert(1)", "http://localhost.example/"] {
             assert!(!may(no), "{no}");
         }
+    }
+
+    /// Two presses: the first one's page doesn't get the second one's way back, nor end it.
+    #[tokio::test]
+    async fn a_page_gets_its_own_way_back() {
+        let door = || async { TcpListener::bind(("127.0.0.1", 0)).await.unwrap() };
+        let page = |d: &TcpListener| Url::parse(&format!("https://hub.example/a?redirect_uri=http%3A%2F%2F127.0.0.1%3A{}%2Fcallback", d.local_addr().unwrap().port())).unwrap();
+        let (waiting, first, second) = (Waiting::default(), door().await, door().await);
+        let (one, two) = (page(&first), page(&second));
+        waiting.put(Some(Open::Bound(first)));
+        waiting.put(Some(Open::Bound(second)));
+        assert!(waiting.ask(&one).is_none());
+        let (_door, mut stopped) = waiting.ask(&two).expect("the second is open");
+        assert!(waiting.ask(&two).is_none(), "once");
+        assert!(stopped.try_recv() == Err(oneshot::error::TryRecvError::Empty), "and it still waits");
     }
 
     /// Over a real socket: a silent connection and a stranger's answer hold up nothing, and the right one ends the waiting.

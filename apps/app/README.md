@@ -31,6 +31,7 @@ npm run tauri -- android build --apk --target aarch64 && packaging/android/check
 
 `PARACHUTE_CORE=<checkout> SHOTS=<folder> npm run test:window` drives the real window on a throwaway Parachute: sign in through a browser, read and
 write a page, close, open again, save a file. It needs sway, grim and wtype, and shows nothing on your screen. CI doesn't run it.
+The page's half has a spec that CI does run, with a stand-in for the program: `apps/web/e2e-direct/app.spec.ts`.
 
 **Version.** `src/build.json` is empty here, and the app calls itself a development build. A release writes its version, commit and time into it, in a
 checkout of its own; the first screen and Settings → Advanced show them.

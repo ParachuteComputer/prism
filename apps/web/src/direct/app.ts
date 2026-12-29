@@ -43,10 +43,11 @@ function keepFiles(): void {
 function goBack(): boolean {
   const top = [...document.querySelectorAll("dialog")].filter((d) => d.open).pop();
   if (top) { if (top.dispatchEvent(new Event("cancel", { cancelable: true }))) top.close(); return true; }
-  const { navIndex, navBack } = useUIStore.getState();
-  if (navIndex <= 0) return false;
-  navBack();
-  return true;
+  const picture = document.querySelector<HTMLElement>(".prism-lightbox-close"); // the one layer that is no <dialog>
+  if (picture) { picture.click(); return true; }
+  const { activeTabId, navBack } = useUIStore.getState();
+  navBack(); // does nothing when the pages before are all closed
+  return useUIStore.getState().activeTabId !== activeTabId;
 }
 
 export function startApp(): void {
