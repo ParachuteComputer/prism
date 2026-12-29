@@ -29,7 +29,7 @@ pub fn save_file<R: Runtime>(app: AppHandle<R>, name: String, mime: String, data
 
 #[cfg(desktop)]
 fn keep<R: Runtime>(app: &AppHandle<R>, name: String, _mime: String, bytes: Vec<u8>) -> Result<String, String> {
-    let folder = app.path().download_dir().or_else(|_| app.path().home_dir()).map_err(|e| e.to_string())?;
+    let folder = app.path().download_dir().or_else(|_| app.path().home_dir().map(|h| h.join("Downloads"))).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("{} can't be written to ({e}).", folder.display()))?;
     into(&folder, &name, &bytes)
 }

@@ -1,6 +1,6 @@
 /**
  * The app (apps/app) in a real window that nobody sees, on a throwaway Parachute: it connects through a browser, opens a page, writes to it,
- * is closed and opened again, and signs out. Pictures go to SHOTS. Linux only: needs sway, grim, wtype and dbus-run-session.
+ * is closed and opened again, and exports one. Pictures go to SHOTS. Linux only: needs sway, grim, wtype and dbus-run-session.
  *   npm run build -w @prism/app && (cd apps/app && cargo build --locked --features tauri/custom-protocol)
  *   PARACHUTE_CORE=<checkout> SHOTS=<folder> npm run test:window -w @prism/app
  * The browser is a Chromium of its own; `xdg-open` is a stand-in that hands it the address. PROGRAM=<path> tries another build.
@@ -72,9 +72,17 @@ try {
 
   app!.kill("SIGTERM"); await until("closed", () => windows() === 0);
   await start(); await sleep(3_000); picture("09-opened-again");
-  await sleep(500); await keys("-M", "ctrl", "comma", "-m", "ctrl").catch(() => undefined); await sleep(1_500); picture("10-settings");
+  await sleep(500); await keys("-M", "ctrl", ",", "-m", "ctrl"); await sleep(1_500); await keys("-k", "Tab", "-k", "Tab", "-k", "Return"); await sleep(1_000); picture("10-settings");
   if (addresses().length !== 1) throw new Error("It asked for the browser again");
   passed("closed and opened again: still connected");
+
+  // A file the page makes is in Downloads.
+  await keys("-k", "Escape"); await keys("-M", "ctrl", "k", "-m", "ctrl"); await keys("Export page"); await sleep(2_000); await keys("-k", "Return"); await sleep(1_500); 
+  await keys("-k", "Tab", "-k", "Tab", "-k", "Tab", "-k", "Tab", "-k", "space"); picture("11-export"); // no images: the page alone is made here, not by a server
+  await keys("-k", "Tab", "-k", "Tab", "-k", "Return"); await sleep(3_000); picture("12-saved");
+  const saved = await until("a file in Downloads", () => { const f = join(home, "Downloads"); return existsSync(f) && readdirSync(f)[0]; }, 10_000);
+  if (saved !== "Seeds.md" || !readFileSync(join(home, "Downloads", saved), "utf8").includes("Sow in April.")) throw new Error(`Downloads has ${saved}`);
+  passed(`an exported page is in Downloads: ${saved}`);
   console.log(`Pictures: ${shots}`);
 } catch (e) {
   console.error(existsSync(log) ? readFileSync(log, "utf8").slice(-3000) : "the app said nothing");
