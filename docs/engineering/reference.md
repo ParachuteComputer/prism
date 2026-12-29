@@ -17,6 +17,7 @@ packages/core         Shared React UI: renderers, editor, layout, stores, VaultC
 apps/desktop          LEGACY Tauri host-mode shell (rollback only since WP4.3; src-tauri lives here)
 apps/web              Vite PWA shell (HttpVaultClient → Prism Server gateway); `build:native` → dist-native for apps/client
 apps/client           Thin Tauri client shell (native web build + device token + Keychain; macOS now, iOS in WP5)
+apps/app              The direct client (apps/web/src/direct, no Prism Server) in a Tauri window for Linux and Android (README there)
 apps/server           Prism Server — Node home-server: auth + permission gateway + (P3) collab
 apps/collab-server    Cloudflare Worker (Yjs) — RETIRED, superseded by apps/server collab
 ```

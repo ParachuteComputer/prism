@@ -6,7 +6,7 @@
  * The browser is a Chromium of its own; `xdg-open` is a stand-in that hands it the address. PROGRAM=<path> tries another build.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,8 +48,14 @@ try {
   await start(); picture("01-first-screen");
   // Hub address, vault, Connect.
   const connect = () => keys("-k", "Tab", "-M", "ctrl", "a", "-m", "ctrl", stack.hub, "-k", "Tab", "-M", "ctrl", "a", "-m", "ctrl", stack.vault, "-k", "Return");
-  await connect();
-  const asks = new URL(await until("the browser is asked", () => addresses()[0]));
+  await connect(); await until("the browser is asked", () => addresses().length === 1); await sleep(500);
+  const door = (await fetch(new URL("/", new URL(addresses()[0]).searchParams.get("redirect_uri")!))).status; // 404: it listens, and that was not the way back
+  await keys("-k", "Tab", "-k", "Return"); // Cancel
+  const shut = await fetch(new URL(addresses()[0]).searchParams.get("redirect_uri")!).then(() => false, () => true);
+  if (door !== 404 || !shut) throw new Error(`Waiting: ${door}; after Cancel ${shut ? "nobody listens" : "it still listens"}`);
+  passed("Cancel ends the waiting, and nothing listens any more");
+  await keys("-M", "shift", "-k", "Tab", "-k", "Tab", "-k", "Tab", "-m", "shift"); picture("02-cancelled"); await keys("-k", "Tab", "-k", "Tab", "-k", "Return"); // from the first field to the button: what was typed is still there
+  const asks = new URL(await until("the browser is asked", () => addresses()[1]));
   const back = asks.searchParams.get("redirect_uri")!;
   if (asks.origin !== stack.hub || !/^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(back)) throw new Error(`Asked for ${asks.origin}, back to ${back}`);
   if (asks.searchParams.get("scope") !== `vault:${stack.vault}:read vault:${stack.vault}:write`) throw new Error(`Asked for ${asks.searchParams.get("scope")}`);
@@ -73,8 +79,10 @@ try {
   app!.kill("SIGTERM"); await until("closed", () => windows() === 0);
   await start(); await sleep(3_000); picture("09-opened-again");
   await sleep(500); await keys("-M", "ctrl", ",", "-m", "ctrl"); await sleep(1_500); await keys("-k", "Tab", "-k", "Tab", "-k", "Return"); await sleep(1_000); picture("10-settings");
-  if (addresses().length !== 1) throw new Error("It asked for the browser again");
-  passed("closed and opened again: still connected");
+  if (addresses().length !== 2) throw new Error("It asked for the browser again");
+  const kept = join(home, "data/computer.parachute.prism"), mode = (statSync(kept).mode & 0o777).toString(8);
+  if (mode !== "700" || !readdirSync(kept).some((f) => /localstorage/i.test(f))) throw new Error(`The key's folder is ${mode}, with ${readdirSync(kept)}`);
+  passed("closed and opened again: still connected, and its folder is closed to others");
 
   // A file the page makes is in Downloads.
   await keys("-k", "Escape"); await keys("-M", "ctrl", "k", "-m", "ctrl"); await keys("Export page"); await sleep(2_000); await keys("-k", "Return"); await sleep(1_500); 

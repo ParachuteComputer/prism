@@ -30,6 +30,7 @@ Playwright's WebKit is not an iPhone: its keyboard, storage limits and backgroun
 | `offline.ts` | the page list and the pages read last, kept in the app's read cache (`src/offline/readCache.ts`) for reading without a connection |
 | `worker.js`, `update.ts` | the service worker that keeps the app's own files, and how a new version starts |
 | `writers.ts` | who wrote a version, in words |
+| `app.ts` | what is different in the app ([`apps/app`](../app/README.md)): sign-in through the browser, saved files, Android's Back. Idle in a browser |
 
 **Without a network** the app opens, shows the pages read on this device (the last 300 or so), and takes edits to their text; they go out when the
 connection is back. Not there offline: pages never opened here, pictures and files, search, history, changing a title, tags or

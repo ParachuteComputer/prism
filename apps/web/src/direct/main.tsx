@@ -46,7 +46,7 @@ function SignIn({ problem }: { problem?: string }) {
       <p>Prism opens the pages in your own Parachute vault. You sign in at your hub, and this device talks to the vault directly.</p>
       <label>Hub address<input name="hub" type="url" required placeholder="https://your-hub.example" defaultValue={asks.get("hub") ?? last?.hub ?? ""} /></label>
       <label>Vault<input name="vault" required defaultValue={asks.get("vault") ?? last?.vault ?? "default"} /></label>
-      <button className="direct-primary focus-ring" disabled={busy}>{!busy ? "Connect to Parachute" : inApp ? "Go on in your browser…" : "Opening your hub…"}</button>
+      <button className="direct-primary focus-ring" disabled={busy}>{!busy ? "Connect to Parachute" : inApp ? "Go on in your browser, then come back" : "Opening your hub…"}</button>
       {busy && inApp && <button type="button" className="direct-secondary focus-ring" onClick={() => void stopWaiting()}>Cancel</button>}
       {said && <p role="alert">{said}</p>}
       {left.map((l) => <p key={l.at} data-testid="parked">{l.count === 1 ? "1 unsent change" : `${l.count} unsent changes`} for {l.at} {l.count === 1 ? "waits" : "wait"} on this device. Connect as whoever wrote {l.count === 1 ? "it" : "them"} to send {l.count === 1 ? "it" : "them"}.</p>)}

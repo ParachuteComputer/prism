@@ -52,6 +52,14 @@ pub fn run() {
         .manage(sign_in::Waiting::default())
         .invoke_handler(tauri::generate_handler![sign_in::way_back, sign_in::through_browser, sign_in::stop_waiting, files::save_file])
         .setup(|app| {
+            // The web view keeps the key here (localStorage): nobody else on this machine is to read it.
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                let kept = tauri::Manager::path(app).app_local_data_dir()?;
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&kept)?;
+                std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700))?;
+            }
             let window = app.config().app.windows[0].clone();
             let handle = app.handle().clone();
             let window = WebviewWindowBuilder::from_config(app, &window)?.initialization_script(HERE).on_navigation(move |url| {
