@@ -5,6 +5,7 @@
  */
 import { VaultRequestError } from "@prism/core/shell";
 import { clearReadCache } from "../offline/readCache";
+import { inApp, throughBrowser, wayBack } from "./app";
 
 interface Session { hub: string; vault: string; clientId: string; access: string; refresh: string; expires: number; user: string; ended?: boolean }
 interface Attempt { hub: string; vault: string; clientId: string; verifier: string; state: string; hash: string }
@@ -67,17 +68,30 @@ const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replac
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const redirect = () => location.origin + location.pathname;
 
-export async function signIn(hubAddress: string, vault: string): Promise<void> {
-  const hub = new URL(hubAddress).origin;
+/** In a browser the page itself goes to the hub, and `finishSignIn` takes it up when it is back. In the app the person's own browser goes, this waits
+ *  for its answer, and the page loads again, connected. False: they stopped waiting. */
+export async function signIn(hubAddress: string, vault: string): Promise<boolean> {
+  const hub = new URL(hubAddress).origin, back = inApp ? await wayBack() : redirect();
   const made = await fetch(`${hub}/oauth/register`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "Prism", redirect_uris: [redirect()], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+    body: JSON.stringify({ client_name: "Prism", redirect_uris: [back], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
   });
   if (!made.ok) throw new Error(`The hub refused to register Prism (${made.status}).`);
   const attempt: Attempt = { hub, vault, clientId: ((await made.json()) as { client_id: string }).client_id, verifier: random(), state: random(), hash: location.hash };
-  sessionStorage.setItem(ATTEMPT, JSON.stringify(attempt));
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(attempt.verifier))));
-  location.assign(`${hub}/oauth/authorize?${new URLSearchParams({ client_id: attempt.clientId, redirect_uri: redirect(), response_type: "code", scope: `vault:${vault}:read vault:${vault}:write`, code_challenge: challenge, code_challenge_method: "S256", state: attempt.state })}`);
+  const page = `${hub}/oauth/authorize?${new URLSearchParams({ client_id: attempt.clientId, redirect_uri: back, response_type: "code", scope: `vault:${vault}:read vault:${vault}:write`, code_challenge: challenge, code_challenge_method: "S256", state: attempt.state })}`;
+  if (!inApp) { sessionStorage.setItem(ATTEMPT, JSON.stringify(attempt)); location.assign(page); return true; }
+  const answer = await throughBrowser(page, attempt.state);
+  if (answer === null) return false;
+  await trade(attempt, new URLSearchParams(answer), back);
+  location.reload();
+  return true;
+}
+/** The hub's answer to this sign-in: a code, traded for this person's key, or a no. */
+async function trade(attempt: Attempt | null, query: URLSearchParams, back: string): Promise<void> {
+  if (query.has("error")) throw new Error(query.get("error_description") ?? "The hub did not let you in.");
+  if (!attempt || query.get("state") !== attempt.state) throw new Error("That sign-in was not started here. Try again.");
+  await inTime((signal) => take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: back, code_verifier: attempt.verifier }, signal), undefined, NO_KEY);
 }
 
 /** Is this address the hub's answer to a sign-in begun in this tab? */
@@ -89,9 +103,7 @@ export async function finishSignIn(): Promise<void> {
   const attempt = get<Attempt>(sessionStorage, ATTEMPT);
   sessionStorage.removeItem(ATTEMPT);
   history.replaceState(null, "", location.pathname + (attempt?.hash ?? "")); // back to the page that was open
-  if (query.has("error")) throw new Error(query.get("error_description") ?? "The hub did not let you in.");
-  if (!attempt || query.get("state") !== attempt.state) throw new Error("That sign-in was not started here. Try again.");
-  await inTime((signal) => take(attempt, { grant_type: "authorization_code", code: query.get("code")!, redirect_uri: redirect(), code_verifier: attempt.verifier }, signal), undefined, NO_KEY);
+  await trade(attempt, query, redirect());
 }
 
 /** The hub's own words for "this grant is over" (RFC 6749 §5.2). Any other refusal, a proxy's page or a

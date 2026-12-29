@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Prism
+GenericName=Notes
+Comment=The pages in your own vault
+Exec=prism
+Icon=computer.parachute.prism
+Terminal=false
+StartupNotify=true
+StartupWMClass=prism
+Categories=Office;
+Keywords=notes;pages;documents;vault;parachute;

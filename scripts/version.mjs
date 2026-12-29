@@ -16,6 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const PACKAGES = [
+  "apps/app/package.json",
   "apps/client/package.json",
   "apps/desktop/package.json",
   "apps/server/package.json",
@@ -23,8 +24,9 @@ const PACKAGES = [
   "packages/core/package.json",
   "packages/push-relay/package.json",
 ];
-const TAURI = ["apps/client/src-tauri/tauri.conf.json", "apps/desktop/src-tauri/tauri.conf.json"];
+const TAURI = ["apps/app/src-tauri/tauri.conf.json", "apps/client/src-tauri/tauri.conf.json", "apps/desktop/src-tauri/tauri.conf.json"];
 const CRATES = [
+  { toml: "apps/app/src-tauri/Cargo.toml", lock: "apps/app/Cargo.lock" },
   { toml: "apps/client/src-tauri/Cargo.toml", lock: "apps/client/src-tauri/Cargo.lock" },
   { toml: "apps/client/src-tauri/plugins/prism-ios/Cargo.toml", lock: "apps/client/src-tauri/Cargo.lock" },
   { toml: "apps/desktop/src-tauri/Cargo.toml", lock: "apps/desktop/src-tauri/Cargo.lock" },
@@ -61,6 +63,10 @@ function places() {
       writeFileSync(join(root, lock), read(lock).replace(entry, `$1"${v}"`));
     }]);
   }
+  const arch = "apps/app/packaging/arch/PKGBUILD";
+  out.push([arch, /^pkgver=(.*)$/m.exec(read(arch))?.[1], (v) => {
+    writeFileSync(join(root, arch), read(arch).replace(/^pkgver=.*$/m, `pkgver=${v}`));
+  }]);
   out.push(["package-lock.json", null, (v) => {
     const lock = json("package-lock.json");
     lock.version = v;

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ground: the page's own (theme-boot.js, THEME_COLORS), behind it while it draws and beside the bars -->
+<resources>
+    <color name="ground">#FFFFFF</color>
+    <color name="icon">#22242A</color>
+</resources>

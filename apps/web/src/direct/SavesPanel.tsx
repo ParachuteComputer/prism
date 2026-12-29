@@ -82,7 +82,7 @@ export function SavesPanel({ me }: { me: Me }) {
   const now = useSyncExternalStore(subscribe, scope), moved = now !== me.scope;
   const all = useSyncExternalStore(subscribe, kept), { waiting, reviews } = moved ? EMPTY : all; // the words of whoever is connected now are not this tab's to show or discard
   const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), refused = useSyncExternalStore(subscribe, () => discardable().length), newer = useSyncExternalStore(onUpdate, update);
-  const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button>;
+  const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault).then(() => undefined); })}>Connect again</button>;
   const bar = useRef<HTMLDivElement>(null);
   // On a phone the bar stands over the page's foot: the page then ends that much higher (direct.css).
   useLayoutEffect(() => {
