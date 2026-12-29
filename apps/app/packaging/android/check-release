@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# What a release APK must not have: cleartext traffic, a debugger's way in, a backup of its sign-in, or more permissions than it asks for.
+#   packaging/android/check-release app-universal-release-unsigned.apk      needs ANDROID_HOME with build-tools
+set -euo pipefail
+apk=${1:?usage: check-release APK}
+aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+box=$(mktemp -d); trap 'rm -r "$box"' EXIT
+bad=0; no() { echo "not fit for a release: $*"; bad=1; }
+
+"$aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$box/manifest"
+grep -q 'usesCleartextTraffic.*=false' "$box/manifest" || no "the manifest doesn't refuse cleartext"
+grep -q 'networkSecurityConfig' "$box/manifest" && no "it has network rules of its own, which nobody checks here"
+grep -q 'allowBackup.*=false' "$box/manifest" || no "a backup may take its sign-in"
+grep -q 'debuggable.*=true' "$box/manifest" && no "it can be debugged"
+asks=$("$aapt2" dump permissions "$apk" | sed -n "s/^uses-permission: name='\(.*\)'/\1/p" | grep -v '\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION$' | sort | tr '\n' ' ' || true)
+[ "$asks" = "android.permission.INTERNET " ] || no "it asks for: $asks"
+
+unzip -q "$apk" 'lib/*' -d "$box"
+grep -qa 'computer.parachute.prism' "$box"/lib/*/libprism_lib.so || no "it has no program of ours"
+[ $bad = 0 ] && echo "fit for a release, but for its signature: $(du -h "$apk" | cut -f1) $apk"
+exit $bad

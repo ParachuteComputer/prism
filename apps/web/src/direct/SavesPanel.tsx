@@ -44,12 +44,19 @@ function Question({ review, done }: { review: Review; done: () => void }) {
 }
 
 type Me = { vault: string; hub: string; scope: string };
+/** A vault or a hub that never answers. */
+const tooLong = () => new Promise<never>((_r, no) => setTimeout(no, 15_000));
 /** The last words typed go to the vault, or wait on this device, before the page is left. */
 const leave = async (then: () => void | Promise<void>): Promise<void> => {
-  const tooLong = new Promise<never>((_r, no) => setTimeout(no, 15_000)); // a vault or a hub that never answers
   const kept = flushAllPendingSaves().catch((e) => { if (whose() !== scope()) return flushAllPendingSaves(); throw e; }); // refused, and filed under this tab's own person: the second look finds nothing left
-  try { await Promise.race([kept, tooLong]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
+  try { await Promise.race([kept, tooLong()]); } catch { return showMessage("Your last words could not be saved. Copy them first."); }
   try { await then(); } catch (e) { return showMessage(e instanceof TypeError ? "Your hub does not answer. Nothing is lost: try again in a moment." : `${(e as Error).message} Nothing is lost: your words are on this device.`); }
+};
+
+/** Whoever is connected by now: this tab's last words are filed under its own person first. */
+const reload = () => {
+  document.body.inert = true; // nothing is typed between the last save and the new page
+  void Promise.race([flushAllPendingSaves().catch(flushAllPendingSaves), tooLong()]).then(() => location.reload(), () => { document.body.inert = false; return showMessage("Your last words could not be kept. Copy them first."); });
 };
 
 /** The sidebar's account menu: which vault and hub this is, and the way out. */
@@ -82,7 +89,7 @@ export function SavesPanel({ me }: { me: Me }) {
   const now = useSyncExternalStore(subscribe, scope), moved = now !== me.scope;
   const all = useSyncExternalStore(subscribe, kept), { waiting, reviews } = moved ? EMPTY : all; // the words of whoever is connected now are not this tab's to show or discard
   const elsewhere = useSyncExternalStore(subscribe, fromOtherAccess), refused = useSyncExternalStore(subscribe, () => discardable().length), newer = useSyncExternalStore(onUpdate, update);
-  const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault); })}>Connect again</button>;
+  const again = <button type="button" onClick={() => void leave(() => { const s = session()!; return signIn(s.hub, s.vault).then((how) => { if (how === "connected") reload(); }); })}>Connect again</button>;
   const bar = useRef<HTMLDivElement>(null);
   // On a phone the bar stands over the page's foot: the page then ends that much higher (direct.css).
   useLayoutEffect(() => {
@@ -100,7 +107,7 @@ export function SavesPanel({ me }: { me: Me }) {
     <>
       <div ref={bar} className="direct-bar" data-testid="direct-bar" hidden={online && !moved && !ended && !waiting.length && !count && !elsewhere && !newer}>
         {!online && <b>Offline</b>}
-        {moved ? <span role="alert" data-testid="moved"><b>{!now ? "You signed out in another tab." : personOf(now) === personOf(me.scope) ? `Your access to ${me.vault} changed.` : "Another tab connected as somebody else."}</b> <button type="button" onClick={() => void flushAllPendingSaves().catch(flushAllPendingSaves).then(() => location.reload(), () => showMessage("Your last words could not be kept. Copy them first."))}>Reload</button></span>
+        {moved ? <span role="alert" data-testid="moved"><b>{!now ? "You signed out in another tab." : personOf(now) === personOf(me.scope) ? `Your access to ${me.vault} changed.` : "Another tab connected as somebody else."}</b> <button type="button" onClick={reload}>Reload</button></span>
           : ended && <span role="alert" data-testid="ended"><b>Your access to {me.vault} ended.</b> New words wait on this device. {again}</span>}
         {elsewhere > 0 && !moved && <span data-testid="other-access">{elsewhere === 1 ? "1 unsent change" : `${elsewhere} unsent changes`} from when you had other access {elsewhere === 1 ? "waits" : "wait"} on this device. {!ended && again} {refused > 0 && <button type="button" onClick={() => { const agreed = discardable(); void askConfirm({ title: refused === 1 ? "Discard 1 change?" : `Discard ${refused} changes?`, body: "Typed when you had other access. The vault doesn’t open these pages for you now, so the words can’t be shown here. Discarded words can’t be brought back.", confirm: "Discard", danger: true }).then(async (yes) => { const kept = yes ? await dropOtherAccess(agreed) : 0; if (kept) await showMessage(`${kept === 1 ? "1 change was" : `${kept} changes were`} not discarded: the vault didn’t say no again just now.`); }); }}>Discard</button>}</span>}
         {waiting.length > 0 && <b data-testid="waiting">{waiting.length} waiting to send</b>}

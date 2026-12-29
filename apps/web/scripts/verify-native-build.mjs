@@ -88,7 +88,7 @@ check(!/signIn|sign_in|fetch\(/.test(guardSrc), "the session guard cannot start 
 // Files allowed to call bare fetch(): the helpers themselves, the legacy public ShareView
 // (talks to a vault URL directly, not the gateway), the cross-origin federation pairing call, and the
 // direct client (its own build, never in the native app: it signs in at a Parachute hub, not at a Prism Server).
-const BARE_FETCH_OK = new Set(["transport.ts", "share/ShareView.tsx", "collab/grant.ts", "direct/hub.ts"]);
+const BARE_FETCH_OK = new Set(["transport.ts", "share/ShareView.tsx", "collab/grant.ts", "direct/hub.ts", "direct/app.ts" /* a blob of its own */]);
 for (const f of srcFiles(webSrc)) {
   const rel = relative(webSrc, f);
   const n = (strip(readFileSync(f, "utf8")).match(/(^|[^\w.])fetch\(/g) ?? []).length;

@@ -1,0 +1,14 @@
+{
+  "name": "@prism/app",
+  "version": "0.9.5",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "description": "Prism as an app of its own, for Linux and Android: the direct client (apps/web/src/direct) in a window. No Prism Server.",
+  "scripts": {
+    "build": "npm run build:direct -w @prism/web -- --outDir ../app/dist --emptyOutDir",
+    "tauri": "tauri",
+    "test": "cargo test --locked",
+    "test:window": "tsx ../web/e2e-direct/window.ts"
+  }
+}

@@ -1,0 +1,43 @@
+# Maintainer: Unforced <https://unforced.dev>
+# Prism's direct client on Arch Linux and Omarchy, built from source. packaging/arch/build makes the source archive beside this file and runs makepkg.
+pkgname=prism
+pkgver=0.9.5
+pkgrel=1
+pkgdesc='The pages in your own vault'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ParachuteComputer/prism'
+license=('AGPL-3.0-only')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo' 'gdk-pixbuf2' 'libsoup3' 'dbus' 'libgcc' 'glibc' 'hicolor-icon-theme' 'xdg-utils'
+         'gst-plugins-base' 'gst-plugins-good') # sound and film in a page
+makedepends=('cargo' 'nodejs' 'npm')
+options=('!debug' '!lto') # Rust has its own
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP') # made from the checkout on this machine, a moment ago
+_id=computer.parachute.prism # tauri.conf.json's identifier
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  npm ci --ignore-scripts # nothing the app is made of needs one: the server's database does, and may not build here
+  cd apps/app && cargo fetch --locked
+}
+
+build() {
+  cd "$pkgname-$pkgver/apps/app"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # no path of the machine it was built on in the program
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  npm run tauri -- build --no-bundle --ci -- --locked
+}
+
+package() {
+  install -Dm755 target/release/prism -t "$pkgdir/usr/bin"
+  cd "$pkgname-$pkgver"
+  install -Dm644 LICENSE.md NOTICE.md -t "$pkgdir/usr/share/licenses/$pkgname"
+  cd apps/app
+  install -Dm644 "packaging/arch/$_id.desktop" -t "$pkgdir/usr/share/applications"
+  local size
+  for size in 32x32:32x32 128x128:128x128 256x256:128x128@2x; do
+    install -Dm644 "src-tauri/icons/${size#*:}.png" "$pkgdir/usr/share/icons/hicolor/${size%:*}/apps/$_id.png"
+  done
+  install -Dm644 src-tauri/icons/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_id.svg"
+}

@@ -3,6 +3,7 @@
  * it is fetched beside the running one and starts with the next start. A page that is on screen is
  * never reloaded and never loses the files it came with.
  */
+import { inApp } from "./app";
 import { comesBack } from "./hub";
 
 export type Update = "" | "ready" | "other-tabs";
@@ -13,7 +14,8 @@ export const update = () => state;
 export const onUpdate = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const hideUpdate = () => say("");
 
-const workers = () => (import.meta.env.PROD && "serviceWorker" in navigator ? navigator.serviceWorker : null);
+/** Not in the app: it has its files with it, and a worker would go on showing an older version's after an update. */
+const workers = () => (import.meta.env.PROD && !inApp && "serviceWorker" in navigator ? navigator.serviceWorker : null);
 const within = <T,>(ms: number, work: Promise<T>) => Promise.race([work, new Promise<undefined>((r) => setTimeout(() => r(undefined), ms))]);
 
 /** Before anything is on screen: is a newer version waiting? Then start as that one. False: go on with this one. */

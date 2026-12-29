@@ -34,6 +34,8 @@ npm install
 cd apps/web && npm run build:direct     # → apps/web/dist-direct, static files; serve them, open direct.html
 ```
 
+The same client is an **app** for Linux and Android: [`apps/app`](apps/app/README.md).
+
 It needs Parachute 0.9.1 or newer. If you serve a changed copy, build it with `VITE_PRISM_SOURCE_URL=<your source>`. More: [`apps/web/README.md`](apps/web/README.md).
 
 Everything below is upstream's own description of the full Prism, with its server. Its downloads and

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Build the Arch package from the last commit of this checkout, for the machine it runs on.
+#
+#   packaging/arch/build                 into packaging/arch/out, then: sudo pacman -U packaging/arch/out/prism-*.pkg.tar.*
+#   packaging/arch/build DIR --nodeps    into DIR; what follows goes to makepkg
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:-$here/out}"); shift || true
+version=$(sed -n 's/^pkgver=//p' "$here/PKGBUILD")
+mkdir -p "$out"
+cp "$here/PKGBUILD" "$out/"
+git -C "$here/../../../.." archive --prefix="prism-$version/" -o "$out/prism-$version.tar.gz" HEAD
+cd "$out"
+makepkg --force --cleanbuild "$@"
+ls -l "$out"/prism-*.pkg.tar.*

@@ -6,7 +6,8 @@ Prism is a workspace for documents, messages, tasks, calendar and knowledge over
 [Parachute](https://github.com/ParachuteComputer) vault. One React UI core
 (`packages/core`) ships in three shells: the web PWA (`apps/web`), the thin native
 **Prism Client** for macOS and iOS (`apps/client`, Tauri 2), and the legacy desktop
-(`apps/desktop`, rollback only). Clients never hold a vault token: the **Prism
+(`apps/desktop`, rollback only). `apps/app` is the direct client (no Prism Server) as an app for Linux and
+Android: `apps/app/README.md`. Clients never hold a vault token: the **Prism
 Server** (`apps/server`, Hono + SQLite) is the single trust boundary.
 
 ## Rules that apply to every change
